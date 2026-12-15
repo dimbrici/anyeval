@@ -1,6 +1,9 @@
-.PHONY: test
+.PHONY: test typecheck
 
 ## Every tool's tests.
 test:
-	node --test --test-timeout=60000 eval-trace/test/*.test.mjs
-	python3 -m pytest -q -p no:cacheprovider eval-trace/tests
+	npm test
+
+## Type-check every TypeScript file.
+typecheck:
+	npm run typecheck

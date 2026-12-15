@@ -1,4 +1,4 @@
-// Tests for the trace span writer (trace-spans.mjs) and the trace.ts entry.
+// Tests for the trace span writer (trace-spans.ts) and the trace.ts entry.
 //
 // The clock and the ids are fake, so every line the tracer writes is predictable.
 // Nothing here touches the real disk except the small load test at the bottom.
@@ -8,13 +8,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
-import { jitiStaticPath } from "./jiti-path.mjs";
+import { jitiStaticPath } from "./jiti-path.ts";
 
-import { createTracer, traceDir } from "../trace-spans.mjs";
+import { createTracer, traceDir } from "../trace-spans.ts";
 
 /** A tracer with a clock we move by hand and ids that count up: 0..01, 0..02, ... */
 function rig() {
-  const lines = [];
+  const lines: string[] = [];
   let t = 1000;
   let n = 0;
   const tracer = createTracer({
@@ -24,14 +24,14 @@ function rig() {
   });
   return {
     tracer,
-    at: (ms) => {
+    at: (ms: number) => {
       t = ms;
     },
     spans: () => lines.map((line) => JSON.parse(line)),
     lines,
   };
 }
-const byName = (spans, name) => spans.find((s) => s.name === name);
+const byName = (spans: any[], name: string) => spans.find((s) => s.name === name);
 
 describe("traceDir", () => {
   const yes = () => true;
@@ -119,7 +119,7 @@ describe("a full session", () => {
 
   test("times", () => {
     const spans = run();
-    const t = (name) => [byName(spans, name).start, byName(spans, name).end];
+    const t = (name: string) => [byName(spans, name).start, byName(spans, name).end];
     assert.deepEqual(t("worker"), [1000, 2900]);
     assert.deepEqual(t("agent run"), [1100, 2800]);
     assert.deepEqual(t("turn 0"), [1200, 2500]);
@@ -267,7 +267,7 @@ describe("shutdown with spans still open", () => {
 describe("trace.ts registration", () => {
   const ENTRY = join(import.meta.dirname, "..", "trace.ts");
 
-  async function load(env) {
+  async function load(env: Record<string, string>) {
     const jitiStatic = jitiStaticPath();
     const piNodeModules = resolve(dirname(jitiStatic), "..", "..");
     const { createJiti } = await import(jitiStatic);
@@ -282,8 +282,8 @@ describe("trace.ts registration", () => {
     Object.assign(process.env, env);
     try {
       const factory = await jiti.import(ENTRY, { default: true });
-      const events = [];
-      factory({ on: (name) => events.push(name) });
+      const events: string[] = [];
+      factory({ on: (name: string) => events.push(name) });
       return events;
     } finally {
       process.env = saved;
@@ -300,7 +300,7 @@ describe("trace.ts registration", () => {
       try {
         off = await load({});
       } catch (cause) {
-        t.skip(`UNVERIFIED: pi loader not available (${cause.message})`);
+        t.skip(`UNVERIFIED: pi loader not available (${(cause as Error).message})`);
         return;
       }
       assert.deepEqual(off, []);

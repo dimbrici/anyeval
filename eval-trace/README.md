@@ -17,10 +17,10 @@ Local tooling for evals of the black-museum harness (dimbrici/black-museum): it 
 5. Import (one MLflow trace per directory):
 
    ```bash
-   eval-trace/import_traces.py DIR [DIR ...] [--summary]
+   eval-trace/import-traces.ts DIR [DIR ...] [--summary]
    ```
 
-   Options: `--tracking-uri` (default `$MLFLOW_TRACKING_URI`, else `http://localhost:5000`), `--experiment` (default `bm-eval`, created if missing), `--run-id`, `--dry-run` (print the OTLP JSON, send nothing).
+   This needs Node 22.18 or later (it runs TypeScript directly, no build step). Options: `--tracking-uri` (default `$MLFLOW_TRACKING_URI`, else `http://localhost:5000`), `--experiment` (default `bm-eval`, created if missing), `--run-id`, `--dry-run` (print the OTLP JSON, send nothing).
 6. Open `http://localhost:5000`, experiment `bm-eval`, tab Traces.
 
 ## What `--summary` shows
@@ -29,7 +29,7 @@ Per trial directory, one row per session (wall seconds, seconds in model calls, 
 
 ## Who writes the spans
 
-- `trace.ts` (span rules in `trace-spans.mjs`): one file per pi session, `<dir>/<pid>-<sessionId>.spans.jsonl`, with session, agent run, turn, model call and tool call spans. It sets `BM_TRACE_DIR` for the process, so everything the session starts writes into the same folder.
+- `trace.ts` (span rules in `trace-spans.ts`): one file per pi session, `<dir>/<pid>-<sessionId>.spans.jsonl`, with session, agent run, turn, model call and tool call spans. It sets `BM_TRACE_DIR` for the process, so everything the session starts writes into the same folder.
 - Anything else may append `check` spans with `parent: null` to `<dir>/helpers.spans.jsonl`; the importer nests them by time. Nothing writes that file yet: the merge battery shows as one `orch_merge_back` tool span.
 
 ## Span format
@@ -54,4 +54,4 @@ JSON Lines, one span per line, written when the span ends:
 
 A span still open when its session shut down carries `closed_at_shutdown: true`. The importer gives every span of a folder one trace id, adds a `trial <folder>` root, and nests a span with no known parent under the innermost tool span that contains it in time, else under the root.
 
-Tests: `node --test eval-trace/test/*.test.mjs` and `python3 -m pytest -q -p no:cacheprovider eval-trace/tests`
+Tests: `npm test`

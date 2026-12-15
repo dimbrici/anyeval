@@ -11,7 +11,7 @@
  * than appendFileSync. Any failure inside it switches tracing off for that session
  * instead of reaching the session.
  *
- * Registration lives here; the span rules are in ./trace-spans.mjs.
+ * Registration lives here; the span rules are in ./trace-spans.ts.
  */
 
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -20,7 +20,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { createTracer, traceDir } from "./trace-spans.mjs";
+import { createTracer, traceDir } from "./trace-spans.ts";
 
 export default function (pi: ExtensionAPI) {
   const dir = traceDir(process.env, getAgentDir(), existsSync);

@@ -16,49 +16,98 @@ import { join } from "node:path";
  * on, and so does creating a `trace` folder in the pi agent dir (usually the isolated
  * eval one), which then covers every session that uses that config.
  */
-export function traceDir(env, agentDir, exists) {
+export function traceDir(
+  env: Record<string, string | undefined> | undefined,
+  agentDir: string,
+  exists: (path: string) => boolean,
+): string | null {
   if (env?.BM_TRACE_DIR) return env.BM_TRACE_DIR;
   const folder = join(agentDir, "trace");
   return exists(folder) ? folder : null;
 }
 
-export function createTracer({ write, now, newId }) {
+type Attrs = Record<string, unknown>;
+
+/** An open span, written when it ends. */
+interface OpenSpan {
+  id: string;
+  parent: string | null;
+  name: string;
+  kind: string;
+  start: number;
+  attrs: Attrs;
+}
+
+export interface TracerDeps {
+  write: (line: string) => void;
+  now: () => number;
+  newId: (bytes: number) => string;
+}
+
+/** The parts of a pi assistant message the tracer reads. */
+export interface AssistantMessage {
+  model?: string;
+  provider?: string;
+  usage?: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    cost?: { total?: number };
+  };
+  stopReason?: string;
+  errorMessage?: string;
+}
+
+export interface ToolStartEvent {
+  toolCallId?: unknown;
+  toolName?: string;
+  parentToolCallId?: unknown;
+}
+
+export function createTracer({ write, now, newId }: TracerDeps) {
   const trace = newId(16);
-  let session = null; // each open span: { id, parent, name, kind, start, attrs }
-  let agent = null;
-  let turn = null;
-  let llmStart = null; // time of the first provider request not yet answered
-  const tools = new Map();
+  let session: OpenSpan | null = null; // each open span: { id, parent, name, kind, start, attrs }
+  let agent: OpenSpan | null = null;
+  let turn: OpenSpan | null = null;
+  let llmStart: number | null = null; // time of the first provider request not yet answered
+  const tools = new Map<unknown, OpenSpan>();
   let done = false;
 
-  const open = (parent, name, kind, attrs, start = now()) => ({ id: newId(8), parent, name, kind, start, attrs });
-  const close = (span, end, extra) => {
+  const open = (
+    parent: string | null,
+    name: string,
+    kind: string,
+    attrs: Attrs,
+    start: number = now(),
+  ): OpenSpan => ({ id: newId(8), parent, name, kind, start, attrs });
+  const close = (span: OpenSpan, end: number, extra?: Attrs) => {
     write(JSON.stringify({
       trace, span: span.id, parent: span.parent, name: span.name, kind: span.kind,
       start: span.start, end, attrs: { ...span.attrs, ...extra },
     }));
   };
-  const live = () => !done && session !== null;
-  const box = () => (turn ?? agent ?? session)?.id ?? null;
+  const live = (): boolean => !done && session !== null;
+  const box = (): string | null => (turn ?? agent ?? session)?.id ?? null;
 
   return {
-    sessionStart({ sessionId, name, cwd } = {}) {
+    sessionStart({ sessionId, name, cwd }: { sessionId?: string; name?: string; cwd?: string } = {}) {
       if (done || session) return;
       const agentName = name || "session";
       session = open(null, agentName, "session", { agent: agentName, session_id: sessionId, cwd });
     },
     agentStart() {
       if (!live() || agent) return;
-      agent = open(session.id, "agent run", "agent", {});
+      agent = open(session!.id, "agent run", "agent", {});
     },
     agentEnd() {
       if (!agent) return;
       close(agent, now());
       agent = null;
     },
-    turnStart({ turnIndex } = {}) {
+    turnStart({ turnIndex }: { turnIndex?: number } = {}) {
       if (!live() || turn) return;
-      turn = open((agent ?? session).id, `turn ${turnIndex}`, "turn", { turn_index: turnIndex });
+      turn = open((agent ?? session)!.id, `turn ${turnIndex}`, "turn", { turn_index: turnIndex });
     },
     turnEnd() {
       if (!turn) return;
@@ -68,7 +117,7 @@ export function createTracer({ write, now, newId }) {
     providerRequest() {
       if (live() && llmStart === null) llmStart = now();
     },
-    assistantEnd(message) {
+    assistantEnd(message?: AssistantMessage | null) {
       if (!live() || !message) return;
       const end = now();
       const usage = message.usage ?? {};
@@ -86,14 +135,14 @@ export function createTracer({ write, now, newId }) {
       llmStart = null;
       close(span, end);
     },
-    toolStart({ toolCallId, toolName, parentToolCallId } = {}) {
+    toolStart({ toolCallId, toolName, parentToolCallId }: ToolStartEvent = {}) {
       if (!live() || toolCallId === undefined || tools.has(toolCallId)) return;
       const parent = tools.get(parentToolCallId)?.id ?? box();
       tools.set(toolCallId, open(parent, toolName ?? "tool", "tool", {
         tool: toolName, tool_call_id: toolCallId, parent_tool_call_id: parentToolCallId,
       }));
     },
-    toolEnd({ toolCallId, isError } = {}) {
+    toolEnd({ toolCallId, isError }: { toolCallId?: unknown; isError?: unknown } = {}) {
       const span = tools.get(toolCallId);
       if (!span) return;
       tools.delete(toolCallId);
