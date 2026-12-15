@@ -170,6 +170,15 @@ test("OTLP shape", (t) => {
   JSON.stringify(req);
 });
 
+test("epoch milliseconds become exact nanoseconds", () => {
+  const s = (start: number, end: number) => ({
+    trace: TRACE, span: "1".repeat(16), parent: null, name: "x", kind: "llm", start, end, attrs: {}, file: "",
+  });
+  const [o] = toOtlp([s(1765800001234, 1797338891216)]).resourceSpans[0].scopeSpans[0].spans as any[];
+  assert.equal(o.startTimeUnixNano, "1765800001234000000");
+  assert.equal(o.endTimeUnixNano, "1797338891216000000");
+});
+
 test("attribute value types", () => {
   const a = attributes({ s: "x", i: 3, f: 1.5, b: true, n: null });
   const d = Object.fromEntries(a.map((x) => [x.key, x.value]));

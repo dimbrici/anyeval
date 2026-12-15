@@ -187,7 +187,8 @@ export function attributes(attrs: Attrs): KeyValue[] {
   return out;
 }
 
-const nano = (ms: number): string => String(BigInt(Math.round(ms * 1_000_000)));
+/** Epoch ms as exact nanoseconds. ms * 1e6 overflows a double's 53 bits, so scale in BigInt. */
+const nano = (ms: number): string => String(BigInt(Math.round(ms * 1000)) * 1000n);
 
 /** Build an OTLP/HTTP JSON ExportTraceServiceRequest for one trace. */
 export function toOtlp(traceSpans: Span[]) {
