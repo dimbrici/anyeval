@@ -368,3 +368,28 @@ test("a session row counts only its own work and cost", (t) => {
   assert.equal(s.total.cost, 0.75);
   assert.ok(formatSummary("t", s).includes("cost $"));
 });
+
+// The span files pi-meter writes (pi-meter's opt-in step spans). The fixture is a real
+// session of one bash call and two model calls, with only the working directory changed.
+const PI_METER_FIXTURE = join(import.meta.dirname, "fixtures", "pi-meter-session");
+
+test("reads the span files pi-meter writes", () => {
+  const [spans, skipped] = loadSpans(PI_METER_FIXTURE);
+  assert.equal(skipped, 0);
+  assert.deepEqual(spans.map((s) => s.kind).sort(), ["agent", "llm", "llm", "session", "tool", "turn", "turn"]);
+  const trace = buildTrace(spans, "pi-meter-session");
+  const parentOf = Object.fromEntries(trace.map((s) => [s.span, s.parent]));
+  const session = trace.find((s) => s.kind === "session")!;
+  assert.equal(parentOf[session.span], trace[0]!.span, "the session hangs under the trial root");
+  for (const s of trace.slice(1)) assert.ok(s.parent === trace[0]!.span || (s.parent !== null && s.parent in parentOf), `${s.name} has a known parent`);
+});
+
+test("the summary names the session by its pi-meter agent name and adds up its cost", () => {
+  const [spans] = loadSpans(PI_METER_FIXTURE);
+  const summary = summarize(buildTrace(spans, "pi-meter-session"));
+  assert.equal(summary.rows.length, 1);
+  assert.equal(summary.rows[0]!.label, "session-a");
+  assert.ok(Math.abs(summary.rows[0]!.cost - 0.015142) < 1e-6);
+  assert.equal(summary.rows[0]!.tool > 0, true);
+  assert.equal(summary.total.cost, summary.rows[0]!.cost);
+});
