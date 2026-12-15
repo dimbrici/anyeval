@@ -1,6 +1,6 @@
 # eval-trace
 
-Local tooling for evals of the black-museum harness (dimbrici/black-museum): it records where an eval trial spends time and money and loads it into MLflow on your own machine. It lives here, not in the harness, so `bm` never installs it.
+Local tooling for evals of the black-museum harness (dimbrici/black-museum): it loads where an eval trial spent time and money into MLflow on your own machine. It lives here, not in the harness, so `bm` never installs it. The spans themselves are written by [pi-meter](https://github.com/dimbrici/pi-meter); this tool only reads them.
 
 ## How to
 
@@ -11,9 +11,9 @@ Local tooling for evals of the black-museum harness (dimbrici/black-museum): it 
    mlflow server --backend-store-uri sqlite:///mlflow.db --port 5000
    ```
 
-2. Load the extension into the isolated pi config the eval uses (its agent dir, `PI_CODING_AGENT_DIR`), by adding the absolute path of `eval-trace/trace.ts` to the `extensions` list in that config's `settings.json`. Every session with that config loads it, including workers started in other panes.
-3. Turn tracing on: create the directory `<that agent dir>/trace/`. `BM_TRACE_DIR` also works, but only for processes that inherit it. One folder is one trial: give each trial its own pi config, or move the folder away before the next trial.
-4. Run the eval. Each trial writes `*.spans.jsonl` files into one trace directory.
+2. Install [pi-meter](https://github.com/dimbrici/pi-meter) (a version with step spans) into the isolated pi config the eval uses (its agent dir, `PI_CODING_AGENT_DIR`). Every session with that config loads it, including workers started in other panes.
+3. Turn spans on: create the directory `<that agent dir>/meter-spans/`. `PI_METER_SPANS_DIR` also works, but only for processes that inherit it. One folder is one trial: give each trial its own pi config, or move the folder away before the next trial.
+4. Run the eval. Each trial writes `*.spans.jsonl` files into one span folder.
 5. Import (one MLflow trace per directory):
 
    ```bash
@@ -29,7 +29,7 @@ Per trial directory, one row per session (wall seconds, seconds in model calls, 
 
 ## Who writes the spans
 
-- `trace.ts` (span rules in `trace-spans.ts`): one file per pi session, `<dir>/<pid>-<sessionId>.spans.jsonl`, with session, agent run, turn, model call and tool call spans. It sets `BM_TRACE_DIR` for the process, so everything the session starts writes into the same folder.
+- pi-meter: one file per pi session, `<dir>/<pid>-<sessionId>.spans.jsonl`, with session, agent run, turn, model call and tool call spans. It sets `PI_METER_SPANS_DIR` for the process, so everything the session starts writes into the same folder. The `agent` attribute of a session span is the name pi-meter uses for the session (the herdr agent name, else `session-<id>`).
 - Anything else may append `check` spans with `parent: null` to `<dir>/helpers.spans.jsonl`; the importer nests them by time. Nothing writes that file yet: the merge battery shows as one `orch_merge_back` tool span.
 
 ## Span format
