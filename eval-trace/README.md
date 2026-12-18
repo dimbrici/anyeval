@@ -1,57 +1,83 @@
 # eval-trace
 
-Local tooling for evals of the black-museum harness (dimbrici/black-museum): it loads where an eval trial spent time and money into MLflow on your own machine. It lives here, not in the harness, so `bm` never installs it. The spans themselves are written by [pi-meter](https://github.com/dimbrici/pi-meter); this tool only reads them.
+Local tooling for evals of the black-museum harness (dimbrici/black-museum): it shows one eval
+trial as one trace in MLflow on your own machine, so you can see where the trial spent time and
+money. It lives here, not in the harness, so `bm` never installs it.
+
+The steps themselves (each session, agent run, turn, model call and tool call) are recorded by
+[pi-meter](https://github.com/dimbrici/pi-meter) 0.3.0 or later, as standard OpenTelemetry
+spans. This tool adds only the trial around them: one root span that every session of the
+trial hangs under.
+
+## How it fits
+
+```text
+trial "task-3 run 1"            <- root span, written by trial.ts
+├── invoke_agent orchestrator   <- pi-meter, one per pi session
+│   └── agent run
+│       └── turn 1
+│           ├── chat <model>
+│           └── execute_tool orch_dispatch
+└── invoke_agent worker-1       <- another pane, same folder, same trace
+    └── ...
+```
+
+pi-meter joins the trace named in its spans folder's `trace-context` file. `trial.ts start`
+writes that file before any session starts, naming the trial's root span, so every session that
+writes into the folder becomes a child of the trial. No session needs an environment variable
+from the one that started it, so this works for sessions in other terminal panes too.
 
 ## How to
 
-1. Install and start MLflow:
+1. Start MLflow 3.6 or later:
 
    ```bash
    pip install 'mlflow>=3.6'
    mlflow server --backend-store-uri sqlite:///mlflow.db --port 5000
    ```
 
-2. Install [pi-meter](https://github.com/dimbrici/pi-meter) (a version with step spans) into the isolated pi config the eval uses (its agent dir, `PI_CODING_AGENT_DIR`). Every session with that config loads it, including workers started in other panes.
-3. Turn spans on: create the directory `<that agent dir>/meter-spans/`. `PI_METER_SPANS_DIR` also works, but only for processes that inherit it. One folder is one trial: give each trial its own pi config, or move the folder away before the next trial.
-4. Run the eval. Each trial writes `*.spans.jsonl` files into one span folder.
-5. Import (one MLflow trace per directory):
+2. Give the eval its own pi config (`PI_CODING_AGENT_DIR`) and install pi-meter into it. Every
+   session with that config loads it, including workers started in other panes.
+
+3. Open the trial. The folder is pi-meter's spans folder, `<agent dir>/meter-spans/`, which every
+   session using that config writes into:
 
    ```bash
-   eval-trace/import-traces.ts DIR [DIR ...] [--summary]
+   eval-trace/trial.ts start "$PI_CODING_AGENT_DIR/meter-spans" --name "task-3 run 1"
    ```
 
-   This needs Node 22.18 or later (it runs TypeScript directly, no build step). Options: `--tracking-uri` (default `$MLFLOW_TRACKING_URI`, else `http://localhost:5000`), `--experiment` (default `bm-eval`, created if missing), `--run-id`, `--dry-run` (print the OTLP JSON, send nothing).
-6. Open `http://localhost:5000`, experiment `bm-eval`, tab Traces.
+   It prints `PI_METER_SPANS_DIR` and `TRACEPARENT` exports. You only need them for a session
+   that cannot see the folder (another machine, say): give it the `TRACEPARENT`. Sessions that
+   see the folder need nothing.
 
-## What `--summary` shows
+4. Run the trial. Sessions that have `OTEL_EXPORTER_OTLP_ENDPOINT` and
+   `OTEL_EXPORTER_OTLP_HEADERS=x-mlflow-experiment-id=<id>` send their spans as they go. Every
+   other session, and any send that fails, leaves `*.otlp.jsonl` files in the folder.
 
-Per trial directory, one row per session (wall seconds, seconds in model calls, tools and checks, and model cost in dollars), a total row, the trial wall time, and the 10 slowest tool/check spans. Nested tool spans are not double counted. A worker session that ran inside an orchestrator tool call gets its own row; the orchestrator's row counts only its own model calls. A tool's seconds are wall time, so `orch_dispatch` or `orch_merge_back` includes the waiting it did.
+5. Close the trial:
 
-## Who writes the spans
+   ```bash
+   eval-trace/trial.ts end "$PI_CODING_AGENT_DIR/meter-spans"
+   ```
 
-- pi-meter: one file per pi session, `<dir>/<pid>-<sessionId>.spans.jsonl`, with session, agent run, turn, model call and tool call spans. It sets `PI_METER_SPANS_DIR` for the process, so everything the session starts writes into the same folder. The `agent` attribute of a session span is the name pi-meter uses for the session (the herdr agent name, else `session-<id>`).
-- Anything else may append `check` spans with `parent: null` to `<dir>/helpers.spans.jsonl`; the importer nests them by time. Nothing writes that file yet: the merge battery shows as one `orch_merge_back` tool span.
+   It sends the root span, then every `*.otlp.jsonl` file, and renames each sent file to
+   `*.otlp.jsonl.sent`. Options: `--tracking-uri` (default `$MLFLOW_TRACKING_URI`, else
+   `http://localhost:5000`), `--experiment` (default `bm-eval`, created if missing),
+   `--run-id`. If MLflow refuses something, fix it and run `end` again: the root span is not
+   sent twice, and only files not yet renamed are sent.
 
-## Span format
+6. Move the folder away before the next trial (`start` refuses a folder that already holds a
+   trace), then open `http://localhost:5000`, experiment `bm-eval`, tab Traces.
 
-JSON Lines, one span per line, written when the span ends:
+Both commands need Node 22.18 or later (they run TypeScript directly, no build step).
 
-```json
-{"trace": "<32 hex>", "span": "<16 hex>", "parent": "<16 hex> or null",
- "name": "...", "kind": "session|agent|turn|llm|tool|check",
- "start": 1765800000000, "end": 1765800001234, "attrs": {}}
-```
+## What the folder holds
 
-`start` and `end` are epoch milliseconds. `attrs` holds flat string, number or boolean values:
-
-| kind | attrs |
-| --- | --- |
-| session | `agent`, `session_id`, `cwd` |
-| turn | `turn_index` |
-| llm | `model`, `provider`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `stop_reason`, `error` |
-| tool | `tool`, `tool_call_id`, `parent_tool_call_id`, `is_error` |
-| check | `command`, `exit_code`, `phase` (`pre` or `post`), `package`, `helper` |
-
-A span still open when its session shut down carries `closed_at_shutdown: true`. The importer gives every span of a folder one trace id, adds a `trial <folder>` root, and nests a span with no known parent under the innermost tool span that contains it in time, else under the root.
+| file | written by | what |
+| --- | --- | --- |
+| `trace-context` | `trial.ts start` | the trial's W3C traceparent, `00-<trace id>-<root span id>-01` |
+| `trial.json` | `trial.ts start`, `end` | trial name, ids, start time, and whether the root span was sent |
+| `<pid>-<session>.otlp.jsonl` | pi-meter | spans not sent live, one OTLP export request per line |
+| `*.otlp.jsonl.sent` | `trial.ts end` | the same file after it was sent |
 
 Tests: `npm test`
