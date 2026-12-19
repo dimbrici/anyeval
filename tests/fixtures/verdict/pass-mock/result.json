@@ -1,0 +1,62 @@
+{
+    "schema_version": 1,
+    "id": "fe3e506e-e925-46fa-92c9-53ab465de7ff",
+    "task_name": "hello",
+    "trial_name": "hello__QsiLeUL",
+    "trial_uri": "file:///runner/jobs/control4/hello__QsiLeUL",
+    "task_id": {
+        "path": "tasks/hello"
+    },
+    "source": null,
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "mock-model",
+            "provider": "openai"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 200,
+        "n_cache_tokens": 0,
+        "n_output_tokens": 20,
+        "cost_usd": null,
+        "model_usage": {
+            "harbor-endpoint/mock-model": {
+                "n_input_tokens": 200,
+                "n_cache_tokens": 0,
+                "n_output_tokens": 20,
+                "cost_usd": null
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": {
+        "rewards": {
+            "reward": 1.0
+        }
+    },
+    "verifier_environment_mode": "separate",
+    "exception_info": null,
+    "started_at": "2026-12-04T23:10:32.224542Z",
+    "finished_at": "2026-12-04T23:10:52.212108Z",
+    "environment_setup": {
+        "started_at": "2026-12-04T23:10:32.267801Z",
+        "finished_at": "2026-12-04T23:10:37.051115Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-04T23:10:37.051209Z",
+        "finished_at": "2026-12-04T23:10:37.381363Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-04T23:10:37.381796Z",
+        "finished_at": "2026-12-04T23:10:38.043393Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-04T23:10:40.561968Z",
+        "finished_at": "2026-12-04T23:10:52.212033Z"
+    },
+    "step_results": null,
+    "reward_valid": true
+}
