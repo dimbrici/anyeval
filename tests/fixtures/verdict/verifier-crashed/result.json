@@ -1,0 +1,68 @@
+{
+    "schema_version": 1,
+    "id": "853f9442-9f8f-4a79-bcf7-c795a0620107",
+    "task_name": "hello",
+    "trial_name": "hello__9fiSaEW",
+    "trial_uri": "file:///runner/jobs/control2/hello__9fiSaEW",
+    "task_id": {
+        "path": "tasks/hello"
+    },
+    "source": null,
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "mock-model",
+            "provider": "openai"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 200,
+        "n_cache_tokens": 0,
+        "n_output_tokens": 20,
+        "cost_usd": null,
+        "model_usage": {
+            "harbor-endpoint/mock-model": {
+                "n_input_tokens": 200,
+                "n_cache_tokens": 0,
+                "n_output_tokens": 20,
+                "cost_usd": null
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": null,
+    "verifier_environment_mode": "separate",
+    "exception_info": {
+        "exception_type": "ValueError",
+        "exception_message": "The execution phase network policy differs from a broader setup or shared phase policy, but this environment cannot change network policy after start. Execution mode: 'no-network'; broadest mode: 'public'.",
+        "exception_traceback": "Traceback (most recent call last):\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/trial.py\", line 617, in run\n    await self._run()\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/single_step.py\", line 52, in _run\n    await self._run_verifier()\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/single_step.py\", line 102, in _run_verifier\n    self.result.verifier_result = await self._run_separate_verifier(\n                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/trial.py\", line 1073, in _run_separate_verifier\n    async with self._separate_verifier_env(\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-python/lib/python3.12/contextlib.py\", line 210, in __aenter__\n    return await anext(self.gen)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/trial.py\", line 1135, in _separate_verifier_env\n    env = EnvironmentFactory.create_environment_from_config(\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/environments/factory.py\", line 475, in create_environment_from_config\n    return cls.create_environment(\n           ^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/environments/factory.py\", line 301, in create_environment\n    return environment_class(\n           ^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/environments/docker/docker.py\", line 248, in __init__\n    super().__init__(\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/environments/base.py\", line 354, in __init__\n    raise ValueError(\nValueError: The execution phase network policy differs from a broader setup or shared phase policy, but this environment cannot change network policy after start. Execution mode: 'no-network'; broadest mode: 'public'.\n",
+        "occurred_at": "2026-12-04T23:09:26.537941Z",
+        "policy": {
+            "should_retry": true,
+            "should_grade": true,
+            "has_valid_reward": true
+        }
+    },
+    "started_at": "2026-12-04T23:09:05.206087Z",
+    "finished_at": "2026-12-04T23:09:26.539499Z",
+    "environment_setup": {
+        "started_at": "2026-12-04T23:09:05.330905Z",
+        "finished_at": "2026-12-04T23:09:22.574784Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-04T23:09:22.574997Z",
+        "finished_at": "2026-12-04T23:09:22.918967Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-04T23:09:22.920707Z",
+        "finished_at": "2026-12-04T23:09:23.693462Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-04T23:09:26.190472Z",
+        "finished_at": "2026-12-04T23:09:26.457009Z"
+    },
+    "step_results": null,
+    "reward_valid": false
+}

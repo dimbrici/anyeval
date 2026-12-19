@@ -1,0 +1,62 @@
+{
+    "schema_version": 1,
+    "id": "5cd8e93a-912e-4a19-ab38-110f150ed75e",
+    "task_name": "hello-native",
+    "trial_name": "hello-native__NREgy7P",
+    "trial_uri": "file:///runner/jobs/native1/hello-native__NREgy7P",
+    "task_id": {
+        "path": "tasks/hello-native"
+    },
+    "source": null,
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "mock-model",
+            "provider": "openai"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 0,
+        "n_cache_tokens": 0,
+        "n_output_tokens": 0,
+        "cost_usd": null,
+        "model_usage": {
+            "harbor-endpoint/mock-model": {
+                "n_input_tokens": 0,
+                "n_cache_tokens": 0,
+                "n_output_tokens": 0,
+                "cost_usd": null
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": {
+        "rewards": {
+            "reward": 0.0
+        }
+    },
+    "verifier_environment_mode": "separate",
+    "exception_info": null,
+    "started_at": "2026-12-04T23:39:50.933942Z",
+    "finished_at": "2026-12-04T23:41:27.190680Z",
+    "environment_setup": {
+        "started_at": "2026-12-04T23:39:51.046939Z",
+        "finished_at": "2026-12-04T23:40:26.859531Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-04T23:40:26.859778Z",
+        "finished_at": "2026-12-04T23:40:27.119851Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-04T23:40:27.120734Z",
+        "finished_at": "2026-12-04T23:40:43.992867Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-04T23:40:55.054647Z",
+        "finished_at": "2026-12-04T23:41:27.190627Z"
+    },
+    "step_results": null,
+    "reward_valid": true
+}
