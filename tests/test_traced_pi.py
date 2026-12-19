@@ -63,6 +63,11 @@ def test_extensions_also_accept_a_list(tmp_path):
     assert make(tmp_path, extensions=["/a.ts"]).build_cli_flags() == "--extension /a.ts"
 
 
+def test_a_session_name_becomes_pi_s_name_flag(tmp_path):
+    # bm's dispatch tools refuse to run unless the pi session is named "orchestrator".
+    assert make(tmp_path, session_name="orchestrator").build_cli_flags() == "--name orchestrator"
+
+
 def test_plain_pi_adds_no_flags(tmp_path):
     assert make(tmp_path).build_cli_flags() == ""
 
@@ -84,6 +89,32 @@ def test_in_an_open_trial_pi_meter_gets_its_settings_before_pi_and_a_flush_after
     }
     assert pi == "<pi>"
     assert flush == "pi-meter flush"
+
+
+def test_a_setup_command_runs_in_the_container_after_the_settings_and_before_pi(tmp_path, container, monkeypatch):
+    log, _ = container
+    monkeypatch.setattr(traced, "traceparent_for", lambda logs_dir: TP)
+    asyncio.run(make(tmp_path, setup_command="herdr server &").run("do it", None, None))
+    write, setup, pi, flush = log
+    assert write.startswith("mkdir -p")
+    assert (setup, pi, flush) == ("herdr server &", "<pi>", "pi-meter flush")
+
+
+def test_a_setup_command_runs_without_a_trial_too(tmp_path, container, monkeypatch):
+    log, _ = container
+    monkeypatch.setattr(traced, "traceparent_for", lambda logs_dir: None)
+    asyncio.run(make(tmp_path, setup_command="herdr server &").run("do it", None, None))
+    assert log == ["herdr server &", "<pi>"]
+
+
+def test_a_failing_setup_command_is_not_hidden(tmp_path, container, monkeypatch):
+    # Unlike tracing, setup is part of the arm: pi must not run on a half-built container.
+    log, fail = container
+    fail.add("herdr")
+    monkeypatch.setattr(traced, "traceparent_for", lambda logs_dir: None)
+    with pytest.raises(RuntimeError, match="failed: herdr"):
+        asyncio.run(make(tmp_path, setup_command="herdr server &").run("do it", None, None))
+    assert "<pi>" not in log
 
 
 def test_the_flush_command_can_be_changed(tmp_path, container, monkeypatch):

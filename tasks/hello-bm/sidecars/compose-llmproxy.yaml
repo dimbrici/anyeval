@@ -1,0 +1,19 @@
+# The credential proxy: the only holder of the real key. The agent container reaches it as
+# http://llmproxy:8080 and carries a dummy key. Set by run-hello-bm.sh:
+#   ANYEVAL_SIDECARS  this folder (absolute)
+#   ANYEVAL_KEY_FILE  a file with the key, mode 600, deleted by the script on exit
+#   ANYEVAL_PROXY_LOG a folder for the proxy's request log (no keys in it)
+services:
+  llmproxy:
+    image: node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+    command: ["node", "/srv/proxy.mjs"]
+    environment:
+      UPSTREAM_BASE: https://api.commandcode.ai/provider
+    volumes:
+      - ${ANYEVAL_SIDECARS}/proxy.mjs:/srv/proxy.mjs:ro
+      - ${ANYEVAL_KEY_FILE}:/run/llm-key:ro
+      - ${ANYEVAL_PROXY_LOG}:/proxylog
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 1s
+      retries: 30

@@ -1,0 +1,30 @@
+# Every role runs on Command Code through the credential proxy sidecar.
+# Executor and reviewer keep different model families, as bm requires.
+planning:
+  provider: commandcode
+  model: deepseek/deepseek-v4.1-flash
+  thinking: low
+implementation:
+  provider: commandcode
+  model: deepseek/deepseek-v4.1-flash
+  thinking: low
+reviewer:
+  provider: commandcode
+  model: z-ai/glm-5.3-flash
+  thinking: low
+architect:
+  provider: commandcode
+  model: z-ai/glm-5.3-flash
+  thinking: low
+interlocutor:
+  provider: commandcode
+  model: z-ai/glm-5.3-flash
+  thinking: low
+deliberation:
+  provider: commandcode
+  model: z-ai/glm-5.3-flash
+  thinking: low
+research:
+  provider: commandcode
+  model: deepseek/deepseek-v4.1-flash
+  thinking: low

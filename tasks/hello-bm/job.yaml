@@ -1,0 +1,23 @@
+# One real bm trial: the orchestrator dispatches a researcher worker; the trial's trace carries
+# the reward, the orchestrator's session and the worker's session. Run it with run-hello-bm.sh.
+job_name: hello-bm
+jobs_dir: jobs
+n_attempts: 1
+n_concurrent_trials: 1
+environment:
+  type: docker
+  extra_docker_compose:
+    - tasks/hello-bm/sidecars/compose-llmproxy.yaml
+agents:
+  - import_path: anyeval.agents.pi:TracedPi
+    model_name: commandcode/deepseek/deepseek-v4.1-flash
+    kwargs:
+      version: "1.8.0"
+      skip_install: true
+      session_name: orchestrator
+      setup_command: >-
+        (nohup herdr server >/tmp/herdr-server.log 2>&1 &);
+        for i in $(seq 30); do herdr workspace list >/dev/null 2>&1 && break; sleep 1; done;
+        herdr workspace create --cwd /app --label bm
+tasks:
+  - path: tasks/hello-bm

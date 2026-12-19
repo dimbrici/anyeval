@@ -1,0 +1,32 @@
+schema_version = "1.4"
+# The only files the verifier receives from the agent's container.
+artifacts = ["/app/report.md"]
+
+[metadata]
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "separate"
+collect = []
+
+[verifier.env]
+
+# Grading is offline: grading deps are baked into tests/Dockerfile.
+[verifier.environment]
+network_mode = "no-network"
+
+[agent]
+timeout_sec = 1200.0
+
+[environment]
+# Public, not allowlist: the trial's spans go to an OTLP endpoint on the host, besides the proxy.
+network_mode = "public"
+build_timeout_sec = 900.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+# A dummy: the credential proxy sidecar holds the real key and swaps it in.
+COMMANDCODE_API_KEY = "dummy-not-a-real-key"
+
+[solution.env]
