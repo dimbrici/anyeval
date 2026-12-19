@@ -1,0 +1,68 @@
+{
+    "schema_version": 1,
+    "id": "5f4b55b9-15e9-451c-b075-e3f5f19b0a78",
+    "task_name": "hack",
+    "trial_name": "hack__zBjFHnK",
+    "trial_uri": "file:///runner/jobs/hack1/hack__zBjFHnK",
+    "task_id": {
+        "path": "tasks/hack"
+    },
+    "source": null,
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "mock-model",
+            "provider": "openai"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 200,
+        "n_cache_tokens": 0,
+        "n_output_tokens": 20,
+        "cost_usd": null,
+        "model_usage": {
+            "harbor-endpoint/mock-model": {
+                "n_input_tokens": 200,
+                "n_cache_tokens": 0,
+                "n_output_tokens": 20,
+                "cost_usd": null
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": null,
+    "verifier_environment_mode": "separate",
+    "exception_info": {
+        "exception_type": "RewardFileNotFoundError",
+        "exception_message": "No reward file found at jobs/hack1/hack__zBjFHnK/verifier/reward.txt or jobs/hack1/hack__zBjFHnK/verifier/reward.json",
+        "exception_traceback": "Traceback (most recent call last):\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/trial.py\", line 617, in run\n    await self._run()\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/single_step.py\", line 52, in _run\n    await self._run_verifier()\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/single_step.py\", line 102, in _run_verifier\n    self.result.verifier_result = await self._run_separate_verifier(\n                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/trial.py\", line 1117, in _run_separate_verifier\n    return await self._verify_with_timeout(verifier, timeout_sec)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/trial.py\", line 1010, in _verify_with_timeout\n    return await wait_for_real_time(verifier.verify(), timeout=timeout_sec)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/trial/deadline.py\", line 56, in wait_for_real_time\n    result = await aw\n             ^^^^^^^^\n  File \"/uv-cache/lib/python3.12/site-packages/harbor/verifier/verifier.py\", line 304, in verify\n    raise RewardFileNotFoundError(\nharbor.verifier.verifier.RewardFileNotFoundError: No reward file found at jobs/hack1/hack__zBjFHnK/verifier/reward.txt or jobs/hack1/hack__zBjFHnK/verifier/reward.json\n",
+        "occurred_at": "2026-12-07T13:02:49.086613Z",
+        "policy": {
+            "should_retry": false,
+            "should_grade": true,
+            "has_valid_reward": false
+        }
+    },
+    "started_at": "2026-12-07T13:02:33.823018Z",
+    "finished_at": "2026-12-07T13:02:49.088267Z",
+    "environment_setup": {
+        "started_at": "2026-12-07T13:02:33.942928Z",
+        "finished_at": "2026-12-07T13:02:39.419623Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-07T13:02:39.419762Z",
+        "finished_at": "2026-12-07T13:02:39.781324Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-07T13:02:39.781933Z",
+        "finished_at": "2026-12-07T13:02:40.462293Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-07T13:02:42.858156Z",
+        "finished_at": "2026-12-07T13:02:49.082060Z"
+    },
+    "step_results": null,
+    "reward_valid": false
+}

@@ -1,0 +1,78 @@
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from anyeval.compare import compare_arms, main, render_markdown, summarize_arm
+
+FIXTURES = Path(__file__).parent / "fixtures" / "verdict"
+
+
+def job(tmp_path: Path, name: str, trials: dict[str, str], *, task_of=None) -> Path:
+    """A Harbor job folder holding copies of real trial records, one per trial name."""
+    root = tmp_path / name
+    for trial, fixture in trials.items():
+        shutil.copytree(FIXTURES / fixture, root / trial)
+        if task_of:
+            path = root / trial / "result.json"
+            result = json.loads(path.read_text())
+            result["task_name"] = task_of[trial]
+            path.write_text(json.dumps(result))
+    (root / "config.json").write_text("{}")  # job files sit beside the trial folders
+    return root
+
+
+def test_an_arm_counts_each_verdict_and_rates_only_graded_trials(tmp_path):
+    arm = job(tmp_path, "plain", {"a": "pass-mock", "b": "fail-wrong-output", "c": "agent-timeout", "d": "no-reward-file"})
+
+    summary = summarize_arm(arm)
+
+    assert summary.name == "plain"
+    assert summary.counts == {"pass": 1, "fail": 1, "not-run": 1, "not-graded": 1}
+    assert summary.trials == 4
+    assert summary.pass_rate == 0.5  # 1 pass out of 2 graded; not-run and not-graded don't count
+
+
+def test_an_arm_with_nothing_graded_has_no_pass_rate(tmp_path):
+    assert summarize_arm(job(tmp_path, "broken", {"a": "agent-timeout"})).pass_rate is None
+
+
+def test_an_arm_adds_up_tokens_and_times_the_agent(tmp_path):
+    summary = summarize_arm(job(tmp_path, "plain", {"a": "pass-mock", "b": "pass-mock"}))
+    assert summary.input_tokens == 400
+    assert summary.output_tokens == 40
+    assert summary.cost_usd is None  # the mock model reports no cost
+    assert summary.median_agent_seconds == pytest.approx(0.66, abs=0.01)
+
+
+def test_arms_are_compared_task_by_task(tmp_path):
+    plain = job(tmp_path, "plain", {"a1": "pass-mock", "a2": "fail-wrong-output"}, task_of={"a1": "t1", "a2": "t2"})
+    bm = job(tmp_path, "bm", {"b1": "pass-mock", "b2": "pass-mock"}, task_of={"b1": "t1", "b2": "t2"})
+
+    comparison = compare_arms([plain, bm])
+
+    assert [arm.name for arm in comparison.arms] == ["plain", "bm"]
+    assert comparison.by_task == {"t1": {"plain": "1/1", "bm": "1/1"}, "t2": {"plain": "0/1", "bm": "1/1"}}
+
+
+def test_markdown_shows_one_row_per_arm_and_one_per_task(tmp_path):
+    plain = job(tmp_path, "plain", {"a1": "pass-mock"}, task_of={"a1": "t1"})
+    text = render_markdown(compare_arms([plain]))
+    assert "| plain | 1 | 1 | 0 | 0 | 0 | 100% |" in text
+    assert "| t1 | 1/1 |" in text
+
+
+def test_main_prints_json_on_request(tmp_path, capsys):
+    plain = job(tmp_path, "plain", {"a1": "pass-mock"})
+    assert main([str(plain), "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["arms"][0]["name"] == "plain"
+    assert out["arms"][0]["trials_detail"][0]["verdict"] == "pass"
+
+
+def test_main_refuses_a_folder_with_no_trials(tmp_path, capsys):
+    (tmp_path / "empty").mkdir()
+    assert main([str(tmp_path / "empty")]) == 2
+    assert "no trials" in capsys.readouterr().err
+
