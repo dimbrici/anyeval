@@ -1,5 +1,4 @@
 import asyncio
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,21 +8,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from anyeval.tracing.trial_trace import AGENT_ENV_FILE, TrialTrace, read_agent_env
-
-
-class RecordingCarrier:
-    def __init__(self):
-        self.prepared: list[tuple[Path, str]] = []
-        self.finished: list[Path] = []
-
-    def prepare(self, trial_dir: Path, traceparent: str) -> dict[str, str]:
-        self.prepared.append((trial_dir, traceparent))
-        return {"TRACEPARENT": traceparent}
-
-    def finish(self, trial_dir: Path) -> bool:
-        self.finished.append(trial_dir)
-        return True
+from anyeval.tracing.trial_trace import TrialTrace, traceparent_for
 
 
 def event(tmp_path: Path, *, rewards=None, exception=None, name="t-1"):
@@ -52,44 +37,31 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_start_opens_the_root_span_and_hands_its_traceparent_to_the_carrier(tmp_path, spans):
+def test_start_opens_the_root_span_and_its_agent_can_ask_for_the_traceparent(tmp_path, spans):
     exporter, tracer = spans
-    carrier = RecordingCarrier()
-    trace = TrialTrace(tracer, carrier)
+    trace = TrialTrace(tracer)
 
     run(trace.on_start(event(tmp_path)))
 
-    trial_dir, traceparent = carrier.prepared[0]
-    assert trial_dir == tmp_path / "t-1"
+    traceparent = traceparent_for(tmp_path / "t-1" / "agent")
     version, trace_id, span_id, flags = traceparent.split("-")
     assert version == "00"
     assert int(flags, 16) & 1  # sampled
     assert len(trace_id) == 32 and len(span_id) == 16
     assert exporter.get_finished_spans() == ()  # still open while the agent runs
+    run(trace.on_end(event(tmp_path)))
 
 
-def test_start_leaves_the_agent_env_in_the_mounted_agent_folder(tmp_path, spans):
-    _, tracer = spans
-    trace = TrialTrace(tracer, RecordingCarrier())
-
-    run(trace.on_start(event(tmp_path)))
-
-    agent_dir = tmp_path / "t-1" / "agent"
-    env = json.loads((agent_dir / AGENT_ENV_FILE).read_text())
-    assert set(env) == {"TRACEPARENT"}
-    assert read_agent_env(agent_dir) == env
+def test_no_traceparent_for_an_agent_without_an_open_trial(tmp_path):
+    assert traceparent_for(tmp_path / "nope" / "agent") is None
 
 
-def test_read_agent_env_is_empty_when_no_trace_was_opened(tmp_path):
-    assert read_agent_env(tmp_path) == {}
-
-
-def test_end_puts_the_reward_on_the_root_span_then_flushes(tmp_path, spans):
+def test_end_puts_the_reward_on_the_root_span(tmp_path, spans):
     exporter, tracer = spans
-    carrier = RecordingCarrier()
-    trace = TrialTrace(tracer, carrier)
+    trace = TrialTrace(tracer)
 
     run(trace.on_start(event(tmp_path)))
+    traceparent = traceparent_for(tmp_path / "t-1" / "agent")
     run(trace.on_end(event(tmp_path, rewards={"reward": 1.0, "hidden_tests": 0.75})))
 
     (root,) = exporter.get_finished_spans()
@@ -102,16 +74,14 @@ def test_end_puts_the_reward_on_the_root_span_then_flushes(tmp_path, spans):
     assert root.attributes["anyeval.reward.reward"] == 1.0
     assert root.attributes["anyeval.reward.hidden_tests"] == 0.75
     assert root.status.status_code == StatusCode.UNSET
-    assert carrier.finished == [tmp_path / "t-1"]
-
-    traceparent = carrier.prepared[0][1]
     assert traceparent.split("-")[1] == format(root.context.trace_id, "032x")
     assert traceparent.split("-")[2] == format(root.context.span_id, "016x")
+    assert traceparent_for(tmp_path / "t-1" / "agent") is None
 
 
-def test_a_failed_trial_ends_with_an_error_status_and_no_reward(tmp_path, spans):
+def test_a_failed_trial_ends_with_an_error_status(tmp_path, spans):
     exporter, tracer = spans
-    trace = TrialTrace(tracer, RecordingCarrier())
+    trace = TrialTrace(tracer)
     failure = SimpleNamespace(exception_type="AgentTimeoutError", exception_message="took too long")
 
     run(trace.on_start(event(tmp_path)))
@@ -123,13 +93,26 @@ def test_a_failed_trial_ends_with_an_error_status_and_no_reward(tmp_path, spans)
     assert not any(key.startswith("anyeval.reward.") for key in root.attributes)
 
 
+def test_a_failed_trial_that_was_still_graded_keeps_its_reward(tmp_path, spans):
+    exporter, tracer = spans
+    trace = TrialTrace(tracer)
+    failure = SimpleNamespace(exception_type="AgentTimeoutError", exception_message="took too long")
+
+    run(trace.on_start(event(tmp_path)))
+    run(trace.on_end(event(tmp_path, rewards={"reward": 0.0}, exception=failure)))
+
+    (root,) = exporter.get_finished_spans()
+    assert root.status.status_code == StatusCode.ERROR
+    assert root.attributes["anyeval.reward.reward"] == 0.0
+
+
 def test_each_trial_gets_its_own_trace(tmp_path, spans):
     exporter, tracer = spans
-    carrier = RecordingCarrier()
-    trace = TrialTrace(tracer, carrier)
+    trace = TrialTrace(tracer)
 
     run(trace.on_start(event(tmp_path, name="a")))
     run(trace.on_start(event(tmp_path, name="b")))
+    assert traceparent_for(tmp_path / "a" / "agent") != traceparent_for(tmp_path / "b" / "agent")
     run(trace.on_end(event(tmp_path, name="b", rewards={"reward": 0})))
     run(trace.on_end(event(tmp_path, name="a", rewards={"reward": 1})))
 
@@ -140,17 +123,13 @@ def test_each_trial_gets_its_own_trace(tmp_path, spans):
 
 def test_end_without_start_does_nothing(tmp_path, spans):
     exporter, tracer = spans
-    carrier = RecordingCarrier()
-
-    run(TrialTrace(tracer, carrier).on_end(event(tmp_path)))
-
+    run(TrialTrace(tracer).on_end(event(tmp_path)))
     assert exporter.get_finished_spans() == ()
-    assert carrier.finished == []
 
 
 def test_attach_registers_start_and_end_hooks_on_a_harbor_job(spans):
     _, tracer = spans
-    trace = TrialTrace(tracer, RecordingCarrier())
+    trace = TrialTrace(tracer)
     job = SimpleNamespace(started=[], ended=[])
     job.on_trial_started = lambda cb: job.started.append(cb) or job
     job.on_trial_ended = lambda cb: job.ended.append(cb) or job
@@ -158,20 +137,3 @@ def test_attach_registers_start_and_end_hooks_on_a_harbor_job(spans):
     assert trace.attach(job) is job
     assert job.started == [trace.on_start]
     assert job.ended == [trace.on_end]
-
-
-def test_a_carrier_that_fails_at_start_closes_the_root_span_as_an_error(tmp_path, spans):
-    exporter, tracer = spans
-
-    class Broken(RecordingCarrier):
-        def prepare(self, trial_dir, traceparent):
-            raise RuntimeError("pi-meter not installed")
-
-    trace = TrialTrace(tracer, Broken())
-    with pytest.raises(RuntimeError):
-        run(trace.on_start(event(tmp_path)))
-
-    (root,) = exporter.get_finished_spans()
-    assert root.status.status_code == StatusCode.ERROR
-    run(trace.on_end(event(tmp_path)))  # nothing left open
-    assert len(exporter.get_finished_spans()) == 1

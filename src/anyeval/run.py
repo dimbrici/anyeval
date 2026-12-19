@@ -2,10 +2,11 @@
 
     OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:5000 \
     OTEL_EXPORTER_OTLP_HEADERS=x-mlflow-experiment-id=1 \
-    python -m anyeval.run job.yaml --carrier pi-meter
+    python -m anyeval.run job.yaml
 
 job.yaml is a plain Harbor JobConfig (the same file `harbor run -c` takes). The
-Harbor CLI cannot register trial hooks, so anyeval creates the job itself.
+Harbor CLI cannot register trial hooks, so anyeval creates the job itself. Agents
+join a trial's trace through their adapter (see anyeval.agents.pi).
 """
 
 from __future__ import annotations
@@ -18,16 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from anyeval.tracing.carrier import EnvCarrier, PiMeterCarrier, TraceCarrier
 from anyeval.tracing.trial_trace import TrialTrace
-
-CARRIERS: dict[str, Callable[[], TraceCarrier]] = {"pi-meter": PiMeterCarrier, "env": EnvCarrier}
-
-
-def carrier_named(name: str) -> TraceCarrier:
-    if name not in CARRIERS:
-        raise ValueError(f"unknown carrier {name!r}; choose one of {', '.join(CARRIERS)}")
-    return CARRIERS[name]()
 
 
 async def _create_harbor_job(config: Any) -> Any:
@@ -38,13 +30,12 @@ async def _create_harbor_job(config: Any) -> Any:
 
 async def run_job(
     config: Any,
-    carrier: TraceCarrier,
     tracer_provider: Any,
     *,
     create_job: Callable[[Any], Awaitable[Any]] = _create_harbor_job,
 ) -> Any:
     job = await create_job(config)
-    TrialTrace(tracer_provider.get_tracer("anyeval"), carrier).attach(job)
+    TrialTrace(tracer_provider.get_tracer("anyeval")).attach(job)
     try:
         return await job.run()
     finally:
@@ -65,7 +56,6 @@ def _tracer_provider() -> Any:
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] = os.environ) -> int:
     parser = argparse.ArgumentParser(prog="anyeval.run", description=__doc__.splitlines()[0])
     parser.add_argument("config", type=Path, help="Harbor JobConfig as YAML or JSON")
-    parser.add_argument("--carrier", default="pi-meter", choices=sorted(CARRIERS))
     args = parser.parse_args(argv)
 
     if not (env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or env.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")):
@@ -76,7 +66,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] = os.environ)
     from harbor.models.job.config import JobConfig
 
     config = JobConfig.model_validate(yaml.safe_load(args.config.read_text()))
-    asyncio.run(run_job(config, carrier_named(args.carrier), _tracer_provider()))
+    asyncio.run(run_job(config, _tracer_provider()))
     return 0
 
 
