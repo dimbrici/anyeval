@@ -52,3 +52,22 @@ def test_main_refuses_to_run_without_an_otlp_endpoint(tmp_path, capsys):
     config.write_text("jobs_dir: jobs\n")
     assert runner.main([str(config)], env={}) == 2
     assert "OTEL_EXPORTER_OTLP_ENDPOINT" in capsys.readouterr().err
+
+
+def test_run_job_labels_every_trial_after_opening_its_trace():
+    job = FakeJob()
+    labels = SimpleNamespace(on_start=object(), on_end=object())
+
+    async def create(config):
+        return job
+
+    asyncio.run(runner.run_job("cfg", FakeProvider(), create_job=create, labels=labels))
+
+    assert job.started[-1] is labels.on_start and len(job.started) == 2
+    assert job.ended[-1] is labels.on_end and len(job.ended) == 2
+
+
+def test_labels_are_read_as_key_value_pairs():
+    assert runner.parse_labels(["arm=harness", "note=a=b"]) == {"arm": "harness", "note": "a=b"}
+    with pytest.raises(ValueError):
+        runner.parse_labels(["arm"])
