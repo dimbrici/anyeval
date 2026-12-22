@@ -1,0 +1,20 @@
+FROM python:3.12-slim-bookworm
+ARG PI_VERSION=1.8.0
+ARG COMMANDCODE_PROVIDER_VERSION=0.8.8
+ARG PI_METER_TAG=v0.4.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git curl ca-certificates procps \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir pytest pyyaml
+COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+RUN npm install -g --prefix /usr/local --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION} && pi --version
+RUN mkdir -p /root/.nvm && printf '# stub: node is on PATH\n' > /root/.nvm/nvm.sh
+RUN git clone -q --depth 1 --branch ${PI_METER_TAG} https://github.com/dimbrici/pi-meter /opt/pi-meter \
+ && ln -s /opt/pi-meter/bin/pi-meter.mjs /usr/local/bin/pi-meter
+RUN pi install /opt/pi-meter
+RUN pi install npm:pi-commandcode-provider@${COMMANDCODE_PROVIDER_VERSION}
+RUN git config --global user.email eval@example.invalid && git config --global user.name eval
+ENV COMMANDCODE_API_BASE=http://llmproxy:8080/v1
+WORKDIR /app
