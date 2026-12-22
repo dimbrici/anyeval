@@ -5,6 +5,11 @@
 Each trial gets its verdict (anyeval.verdict). The pass rate counts only graded
 trials (pass and fail): a trial that never ran or couldn't be graded says nothing
 about the arm's work, so it is counted on its own instead of as a failure.
+
+A trial's cost is pi-meter's run total: the sum of the totals files that every
+session of the run (orchestrator and workers) left in agent/spans/. A trial without
+them falls back to Harbor's usage in result.json, which covers the main session only.
+Token counts always come from result.json, since the run totals hold none.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ class TrialRow:
     input_tokens: int | None
     output_tokens: int | None
     cost_usd: float | None
+    cost_source: str | None  # "run-totals" (all sessions) or "result" (main session only)
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,11 @@ def read_row(trial_dir: Path) -> TrialRow:
     record = judge_trial(trial_dir)
     result = json.loads((trial_dir / "result.json").read_text())
     usage = result.get("agent_result") or {}
+    cost = _run_cost(trial_dir)
+    source = "run-totals"
+    if cost is None:
+        cost = usage.get("cost_usd")
+        source = None if cost is None else "result"
     return TrialRow(
         trial=trial_dir.name,
         task=result.get("task_name") or "",
@@ -70,8 +81,20 @@ def read_row(trial_dir: Path) -> TrialRow:
         agent_seconds=_seconds(result.get("agent_execution")),
         input_tokens=usage.get("n_input_tokens"),
         output_tokens=usage.get("n_output_tokens"),
-        cost_usd=usage.get("cost_usd"),
+        cost_usd=cost,
+        cost_source=source,
     )
+
+
+def _run_cost(trial_dir: Path) -> float | None:
+    """What every session of the run cost, or None when pi-meter left no run totals."""
+    costs = []
+    for path in (trial_dir / "agent" / "spans").glob("*.totals.json"):
+        try:
+            costs.append(float(json.loads(path.read_text())["cost_usd"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # one broken file must not stop the comparison
+    return sum(costs) if costs else None
 
 
 def summarize_arm(job_dir: Path) -> ArmSummary:
@@ -108,16 +131,19 @@ def compare_arms(job_dirs: Sequence[Path]) -> Comparison:
 
 def render_markdown(comparison: Comparison) -> str:
     lines = [
-        "| arm | trials | pass | fail | not-run | not-graded | pass rate | median agent s | tokens in/out | cost USD |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| arm | trials | pass | fail | not-run | not-graded | pass rate | median agent s | tokens in/out | cost USD | cost from run totals |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for arm in comparison.arms:
         c = arm.counts
+        metered = sum(r.cost_source == "run-totals" for r in arm.trials_detail)
         lines.append(
             f"| {arm.name} | {arm.trials} | {c['pass']} | {c['fail']} | {c['not-run']} | {c['not-graded']} | "
             f"{_pct(arm.pass_rate)} | {_num(arm.median_agent_seconds)} | {arm.input_tokens}/{arm.output_tokens} | "
-            f"{_num(arm.cost_usd, 4)} |"
+            f"{_num(arm.cost_usd, 4)} | {metered}/{arm.trials} |"
         )
+    lines += ["", "Cost covers all sessions where it comes from run totals, else the main session only. "
+              "Tokens are the main session only."]
     names = [arm.name for arm in comparison.arms]
     lines += ["", "Passes / graded trials, per task:", "", "| task | " + " | ".join(names) + " |",
               "|---|" + "---|" * len(names)]
