@@ -1,7 +1,7 @@
 FROM python:3.12-slim-bookworm
 ARG PI_VERSION=1.8.0
 ARG COMMANDCODE_PROVIDER_VERSION=0.8.8
-ARG PI_METER_TAG=v0.4.0
+ARG PI_METER_TAG=v0.5.0
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git curl ca-certificates procps \
  && rm -rf /var/lib/apt/lists/* \
