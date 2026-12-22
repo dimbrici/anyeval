@@ -76,3 +76,49 @@ def test_main_refuses_a_folder_with_no_trials(tmp_path, capsys):
     assert main([str(tmp_path / "empty")]) == 2
     assert "no trials" in capsys.readouterr().err
 
+
+
+def meter(trial: Path, orchestrator_cost: float, run_totals: list[float]) -> None:
+    """Harbor's usage covers the main session; pi-meter leaves one totals file per session."""
+    path = trial / "result.json"
+    result = json.loads(path.read_text())
+    result["agent_result"]["cost_usd"] = orchestrator_cost
+    path.write_text(json.dumps(result))
+    spans = trial / "agent" / "spans"
+    spans.mkdir(parents=True, exist_ok=True)
+    for number, cost in enumerate(run_totals):
+        used = {"trace_id": "t", "cost_usd": cost, "model_calls": 1, "tool_errors": 0, "waiting_s": 0}
+        (spans / f"{number}-session.totals.json").write_text(json.dumps(used))
+
+
+def test_cost_counts_every_session_of_the_run(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock"})
+    meter(bm / "a", orchestrator_cost=0.06, run_totals=[0.06, 0.03, 0.01])
+
+    summary = summarize_arm(bm)
+
+    assert summary.cost_usd == pytest.approx(0.10)
+    assert summary.trials_detail[0].cost_source == "run-totals"
+
+
+def test_cost_falls_back_to_harbors_usage_without_run_totals(tmp_path):
+    old = job(tmp_path, "old", {"a": "pass-mock", "b": "pass-mock"})
+    meter(old / "a", orchestrator_cost=0.06, run_totals=[])
+    meter(old / "b", orchestrator_cost=0.02, run_totals=[])
+    (old / "b" / "agent" / "spans" / "1-session.totals.json").write_text("half a fi")
+
+    summary = summarize_arm(old)
+
+    assert summary.cost_usd == pytest.approx(0.08)
+    assert [row.cost_source for row in summary.trials_detail] == ["result", "result"]
+
+
+def test_markdown_says_how_many_trials_were_costed_from_run_totals(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock", "b": "pass-mock"})
+    meter(bm / "a", orchestrator_cost=0.06, run_totals=[0.06, 0.04])
+    meter(bm / "b", orchestrator_cost=0.02, run_totals=[])
+
+    text = render_markdown(compare_arms([bm]))
+
+    assert "| 0.1200 | 1/2 |" in text
+    assert "main session only" in text
