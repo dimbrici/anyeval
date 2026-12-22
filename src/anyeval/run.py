@@ -2,11 +2,13 @@
 
     OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:5000 \
     OTEL_EXPORTER_OTLP_HEADERS=x-mlflow-experiment-id=1 \
+    OTEL_RESOURCE_ATTRIBUTES=arm=harness,harness_version=1a2b3c4 \
     python -m anyeval.run job.yaml
 
 job.yaml is a plain Harbor JobConfig (the same file `harbor run -c` takes). The
 Harbor CLI cannot register trial hooks, so anyeval creates the job itself. Agents
-join a trial's trace through their adapter (see anyeval.agents.pi).
+join a trial's trace through their adapter (see anyeval.agents.pi). The labels in
+OTEL_RESOURCE_ATTRIBUTES are optional; MLflow shows each one as a column of its trace list.
 """
 
 from __future__ import annotations

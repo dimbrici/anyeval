@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -137,3 +138,43 @@ def test_attach_registers_start_and_end_hooks_on_a_harbor_job(spans):
     assert trace.attach(job) is job
     assert job.started == [trace.on_start]
     assert job.ended == [trace.on_end]
+
+
+def graded(tmp_path: Path, reward: float, name="t-1") -> None:
+    """The files Harbor has written by the time it reports END, for an agent that stopped by itself."""
+    trial = tmp_path / name
+    (trial / "agent").mkdir(parents=True)
+    (trial / "agent" / "pi.txt").write_text('{"type": "agent_settled"}\n')
+    result = {"reward_valid": True, "verifier_result": {"rewards": {"reward": reward}}}
+    (trial / "result.json").write_text(json.dumps(result))
+
+
+@pytest.mark.parametrize(("reward", "verdict"), [(1, "pass"), (0, "fail")])
+def test_end_puts_the_verdict_and_readable_columns_on_the_root_span(tmp_path, spans, reward, verdict):
+    exporter, tracer = spans
+    trace = TrialTrace(tracer)
+    graded(tmp_path, reward)
+
+    run(trace.on_start(event(tmp_path)))
+    run(trace.on_end(event(tmp_path, rewards={"reward": reward})))
+
+    (root,) = exporter.get_finished_spans()
+    assert root.attributes["anyeval.verdict"] == verdict
+    assert root.attributes["mlflow.traceTag.verdict"] == verdict
+    assert root.attributes["mlflow.traceTag.task"] == "refactor-pricing"
+    assert root.attributes["mlflow.traceTag.model"] == "deepseek-v4.1-flash"
+    name = f"refactor-pricing | {tmp_path.name} | deepseek-v4.1-flash"
+    assert root.attributes["mlflow.traceTag.mlflow.traceName"] == name
+
+
+def test_a_trial_that_cannot_be_judged_still_closes_its_trace(tmp_path, spans, caplog):
+    exporter, tracer = spans
+    trace = TrialTrace(tracer)
+
+    run(trace.on_start(event(tmp_path)))  # no result.json on disk
+    run(trace.on_end(event(tmp_path)))
+
+    (root,) = exporter.get_finished_spans()
+    assert "anyeval.verdict" not in root.attributes
+    assert root.attributes["mlflow.traceTag.task"] == "refactor-pricing"
+    assert "no verdict for t-1" in caplog.text

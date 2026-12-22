@@ -35,3 +35,19 @@ def test_an_explicit_agent_endpoint_wins():
 
 def test_no_endpoint_means_no_exporter_settings():
     assert agent_otlp_env({"HOME": "/Users/me"}) == {}
+
+
+def test_the_run_labels_reach_the_agent_unchanged():
+    env = {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://mlflow.internal:5000",
+        "OTEL_RESOURCE_ATTRIBUTES": "arm=harness,note=a%2Cb",
+    }
+    assert agent_otlp_env(env)["OTEL_RESOURCE_ATTRIBUTES"] == "arm=harness,note=a%2Cb"
+
+
+def test_labels_survive_an_explicit_agent_endpoint():
+    env = {"ANYEVAL_AGENT_OTLP_ENDPOINT": "http://192.168.5.2:5055", "OTEL_RESOURCE_ATTRIBUTES": "arm=plain"}
+    assert agent_otlp_env(env) == {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://192.168.5.2:5055",
+        "OTEL_RESOURCE_ATTRIBUTES": "arm=plain",
+    }
