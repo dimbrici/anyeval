@@ -50,6 +50,14 @@ ANSWERS = ("yes", "no", "not-applicable")
 DEFAULT_MODEL = "z-ai/glm-5.3-flash"
 DEFAULT_BASE = "https://api.commandcode.ai/provider/v1"
 DEFAULT_PRICE = {"input": 0.15, "output": 0.5, "cache_read": 0.03}  # USD per million tokens, glm-5.3-flash
+PRICES = {  # USD per million tokens, from the commandcode provider's price list
+    "z-ai/glm-5.3-flash": DEFAULT_PRICE,
+    "Qwen/Qwen3.8-Flash": {"input": 0.16, "output": 0.47, "cache_read": 0.016},
+}
+OPEN_QUESTION = (
+    "Besides the numbered questions: is there an anti-pattern, or a design decision that does not fit this task "
+    "and this codebase? If so, name it, cite one line, and say the simpler or better-fitting choice."
+)
 APPLIES = r"^[MH]\d|^T1"
 TESTS_REQUEST = re.compile(r"^Also add pytest tests for your change under `agent_tests/`.*$", re.M)
 SCRUB = re.compile(r"deepseek|qwen|\bglm[-\w.]*|claude|anthropic|openai|\bgpt[-\w.]*|commandcode|pi-meter|harbor|__[A-Za-z0-9]{7}\b", re.I)
@@ -61,7 +69,9 @@ SYSTEM = (
     "one line of the shown code as path:line (the numbers printed in front of the lines). "
     "Answer only from the code shown. Reply with JSON only: "
     '{"answers":[{"q":1,"answer":"yes|no|not-applicable","cite":"path:line","why":"one sentence"}, ...]} '
-    "with one entry per question, in order."
+    "with one entry per question, in order. After the numbered questions there is one open question. Add its answer as "
+    '"open":{"finding":"what is wrong, or none","cite":"path:line","better":"the simpler or better-fitting choice"} '
+    'next to "answers"; when there is nothing to report, use {"finding":"none"}.'
 )
 
 
@@ -83,12 +93,28 @@ class Answer:
     problem: str = ""
 
 
+@dataclass(frozen=True)
+class Finding:
+    """The answer to the open question: an anti-pattern or a decision that does not fit, with a citation."""
+
+    finding: str = "none"
+    cite: str = ""
+    better: str = ""
+    valid: bool = True
+    problem: str = ""
+
+    @property
+    def raised(self) -> bool:
+        return self.valid and self.finding.strip().lower() not in ("", "none", "n/a", "no", "nothing")
+
+
 @dataclass
 class Judgement:
     trial: str
     task: str
     model: str
     answers: list[Answer] = field(default_factory=list)
+    open: Finding = field(default_factory=Finding)
     score: float | None = None
     invalid: int = 0
     input_tokens: int = 0
@@ -148,7 +174,7 @@ def build_case(task: Path, app: Path) -> Case | None:
 def prompt(case: Case) -> list[dict]:
     code = "\n\n".join(f"### {path}\n{text}" for path, text in case.files.items())
     questions = "\n".join(f"{i}. {q}" for i, q in enumerate(QUESTIONS, 1))
-    user = f"## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}"
+    user = f"## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}\n\n## Open question\n{OPEN_QUESTION}"
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
 
 
@@ -198,6 +224,21 @@ def parse_answers(text: str, counts: dict[str, int]) -> list[Answer]:
     return out
 
 
+def parse_open(text: str, counts: dict[str, int]) -> Finding:
+    match = re.search(r"\{.*\}", text, re.S)
+    try:
+        raw = json.loads(match.group(0)).get("open") if match else None
+    except (json.JSONDecodeError, AttributeError):
+        raw = None
+    if not isinstance(raw, dict):
+        return Finding()
+    found = Finding(str(raw.get("finding", "none")), str(raw.get("cite", "")), str(raw.get("better", "")))
+    if not found.raised:
+        return found
+    problem = check_cite(found.cite, counts)
+    return Finding(found.finding, found.cite, found.better, valid=not problem, problem=problem)
+
+
 def score(answers: Sequence[Answer]) -> float | None:
     yes = sum(a.valid and a.answer == "yes" for a in answers)
     no = sum(a.valid and a.answer == "no" for a in answers)
@@ -211,7 +252,7 @@ def http_chat(messages: list[dict], model: str) -> tuple[str, dict]:
     """One non-streaming chat completion. Returns the reply text and the usage numbers."""
     base = os.environ.get("COMMANDCODE_API_BASE", DEFAULT_BASE).rstrip("/")
     key = os.environ["COMMANDCODE_API_KEY"]
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0}).encode()
+    body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": 6000}).encode()
     req = urllib.request.Request(f"{base}/chat/completions", data=body, headers={"authorization": f"Bearer {key}", "content-type": "application/json", "user-agent": "anyeval-design-judge/0.1"})
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
@@ -229,7 +270,8 @@ def cost(usage: dict, price: dict) -> tuple[int, int, int, float]:
     return inp, out, cached, round(usd, 6)
 
 
-def judge_trial(trial: Path, tasks: Path, chat: Chat, model: str = DEFAULT_MODEL, price: dict = DEFAULT_PRICE) -> Judgement:
+def judge_trial(trial: Path, tasks: Path, chat: Chat, model: str = DEFAULT_MODEL, price: dict | None = None) -> Judgement:
+    price = price or PRICES.get(model, DEFAULT_PRICE)
     result = json.loads((trial / "result.json").read_text())
     name = result.get("task_name") or ""
     task = find_task(tasks, name)
@@ -242,8 +284,14 @@ def judge_trial(trial: Path, tasks: Path, chat: Chat, model: str = DEFAULT_MODEL
     if case is None:
         j.note = "the agent changed no Python code"
         return j
+    return judge_case(case, trial.name, chat, model, price, j)
+
+
+def judge_case(case: Case, trial: str, chat: Chat, model: str, price: dict, j: Judgement | None = None) -> Judgement:
+    j = j or Judgement(trial, case.task, model)
     text, usage = chat(prompt(case), model)
     j.answers = parse_answers(text, case.line_counts)
+    j.open = parse_open(text, case.line_counts)
     j.score = score(j.answers)
     j.invalid = sum(not a.valid for a in j.answers)
     j.input_tokens, j.output_tokens, j.cached_tokens, j.cost_usd = cost(usage, price)
