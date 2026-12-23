@@ -13,7 +13,6 @@ from anyeval.compare import ArmSummary, Comparison, Table, tables
 
 WIDTH, HEIGHT = 640, 340
 LEFT, RIGHT, TOP, BOTTOM = 56, 24, 16, 44
-LABEL_GAP = 15
 CELL_WIDTH, CELL_HEIGHT, CHAR_WIDTH = 132, 30, 7.2
 
 STYLE = """
@@ -95,19 +94,42 @@ def _scatter(arms: list[ArmSummary]) -> str:
         parts.append(_text(LEFT - 8, y(share) + 4, f"{share:.0%}", "end", "tick"))
         parts.append(_text(x(top_cost * share), HEIGHT - BOTTOM + 18, f"${top_cost * share:.3f}", "middle", "tick"))
     parts.append(_text(LEFT + wide / 2, HEIGHT - 6, "cost per arm, USD (all its trials)", "middle", "tick"))
-    previous = -LABEL_GAP
-    for arm in sorted(shown, key=lambda a: -a.pass_rate):
-        cx, cy = x(arm.cost_usd), y(arm.pass_rate)
-        label_y = max(cy + 4, previous + LABEL_GAP)  # keep labels of nearby points apart
-        previous = label_y
-        flip = cx + 10 + CHAR_WIDTH * len(arm.name) > WIDTH
+    points = [(x(a.cost_usd), y(a.pass_rate)) for a in shown]
+    taken = [(cx - 6, cy - 6, cx + 6, cy + 6) for cx, cy in points]
+    for arm, (cx, cy) in zip(shown, points):
         tip = escape(f"{arm.name}: {arm.pass_rate:.0%} pass rate, ${arm.cost_usd:.4f}")
         parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="6"><title>{tip}</title></circle>')
-        parts.append(_text(cx - 10 if flip else cx + 10, label_y, arm.name, "end" if flip else "start"))
-    chart = _svg("scatter", WIDTH, max(HEIGHT, previous + 8), "Pass rate against cost per arm", parts)
+        label_x, label_y, anchor, box = _place(arm.name, cx, cy, taken)
+        taken.append(box)
+        parts.append(_text(label_x, label_y, arm.name, anchor))
+    chart = _svg("scatter", WIDTH, HEIGHT, "Pass rate against cost per arm", parts)
     if missing:
         chart += f'<p class="note">Not plotted (no pass rate or no cost): {escape(", ".join(missing))}</p>'
     return chart
+
+
+Box = tuple[float, float, float, float]
+
+
+def _place(name: str, cx: float, cy: float, taken: list[Box]) -> tuple[float, float, str, Box]:
+    """Where a point's label goes: the first spot beside it that covers no point or earlier label."""
+    width = CHAR_WIDTH * len(name)
+    spots = [(cx + 10, cy + 4, "start"), (cx - 10, cy + 4, "end")]
+    for away in range(1, 8):
+        spots += [(cx, cy + 4 + 16 * away, "middle"), (cx, cy + 4 - 16 * away, "middle")]
+    placed = []
+    for x, y, anchor in spots:
+        left = x - {"start": 0, "middle": width / 2, "end": width}[anchor]
+        box = (left, y - 10, left + width, y + 2)
+        placed.append((x, y, anchor, box))
+        inside = left >= 0 and box[2] <= WIDTH and box[1] >= 0 and box[3] <= HEIGHT - BOTTOM
+        if inside and not any(_overlap(box, other) for other in taken):
+            return placed[-1]
+    return placed[0]  # crowded beyond reason: the tooltip still names the point
+
+
+def _overlap(a: Box, b: Box) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
 def _grid(comparison: Comparison) -> str:

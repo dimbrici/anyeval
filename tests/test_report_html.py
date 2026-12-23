@@ -86,3 +86,29 @@ def test_main_writes_the_page_and_still_prints_the_tables(tmp_path, capsys):
 
     assert 'id="scatter"' in out.read_text()
     assert "| plain |" in capsys.readouterr().out
+
+
+def test_scatter_labels_cover_neither_a_point_nor_another_label(tmp_path):
+    arms = []
+    for name, cost in [("main-plain-model", 0.06), ("main-plain-other", 0.17), ("main-bm-model", 0.6)]:
+        arm = job(tmp_path, name, {"a": "pass-mock"})
+        meter(arm / "a", orchestrator_cost=cost, run_totals=[cost])
+        arms.append(arm)
+
+    chart = svg(render_html(compare_arms(arms)), "scatter")
+
+    boxes = []
+    for label in (t for t in chart.iter("text") if t.text.startswith("main-")):
+        x, y, width = float(label.get("x")), float(label.get("y")), 7.2 * len(label.text)
+        left = x - {"start": 0, "middle": width / 2, "end": width}[label.get("text-anchor")]
+        boxes.append((left, y - 10, left + width, y + 2))
+    for c in chart.iter("circle"):
+        x, y = float(c.get("cx")), float(c.get("cy"))
+        boxes.append((x - 6, y - 6, x + 6, y + 6))
+    overlaps = [
+        (a, b)
+        for i, a in enumerate(boxes)
+        for b in boxes[i + 1 :]
+        if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+    ]
+    assert len(boxes) == 6 and not overlaps
