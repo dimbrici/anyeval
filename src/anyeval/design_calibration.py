@@ -13,7 +13,7 @@ question) pair gets different answers across the repeats. Answers with a bad cit
 as no answer. For the open question, a false alarm is a clean copy with a valid finding; whether a
 finding on an `x-*` copy matches its `.md` is left to a person (the report lists them).
 
-Calls run one repeat at a time, several at once, so a stop on the budget leaves whole repeats. Every call is
+Calls run one repeat at a time, many at once, so a stop on the budget leaves whole repeats. Every call is
 appended to `--out` (JSON lines) as it finishes. Code is only read, never run.
 """
 
@@ -25,7 +25,7 @@ import re
 import shutil
 import tempfile
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict
 from pathlib import Path
 from typing import Iterator, Sequence
@@ -60,11 +60,11 @@ def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None) -> Ite
                 yield task.name, patch.stem, number, patched
 
 
-def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6) -> list[dict]:
+def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 16) -> list[dict]:
     """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
 
-    Calls go out `workers` at a time. Before each batch the budget is checked against the average cost
-    of the calls so far; a stop leaves out the repeat it interrupted, so every repeat returned is whole.
+    Up to `workers` calls are in flight. Before each new call the budget is checked against the average cost
+    of the calls so far, counting those in flight; a stop leaves out the repeat it interrupted, so every repeat returned is whole.
     """
     work = Path(tempfile.mkdtemp(prefix="calibration-"))
     try:
@@ -73,19 +73,33 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
         spent = 0.0
         for repeat in range(1, max(models.values()) + 1):
             jobs = [(task, name, number, case, model) for task, name, number, case in cases for model in models if repeat <= models[model]]
-            for start in range(0, len(jobs), workers):
-                batch = jobs[start : start + workers]
-                average = spent / len(records) if records else 0.0
-                if spent + average * len(batch) > budget:
-                    return [r for r in records if r["repeat"] < repeat]
-                with ThreadPoolExecutor(len(batch)) as pool:
-                    judged = list(pool.map(lambda job: judge_case(job[3], job[1], chat, job[4], PRICES.get(job[4], DEFAULT_PRICE)), batch))
-                for (task, name, number, _, model), j in zip(batch, judged):
-                    spent += j.cost_usd or 0.0
-                    records.append({"repeat": repeat, "task": task, "copy": name, "question": number, "model": model, **asdict(j)})
-                    if sink:
-                        with sink.open("a") as f:
-                            f.write(json.dumps(records[-1]) + "\n")
+            stopped = False
+            with ThreadPoolExecutor(workers) as pool:
+                pending: dict = {}
+                queue = list(reversed(jobs))
+                while queue or pending:
+                    average = spent / len(records) if records else 0.0
+                    while queue and len(pending) < workers and not stopped:
+                        if spent + average * (len(pending) + 1) > budget:
+                            stopped = True
+                            break
+                        job = queue.pop()
+                        pending[pool.submit(judge_case, job[3], job[1], chat, job[4], PRICES.get(job[4], DEFAULT_PRICE))] = job
+                    if not pending:
+                        break
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        task, name, number, _, model = pending.pop(future)
+                        j = future.result()
+                        spent += j.cost_usd or 0.0
+                        records.append({"repeat": repeat, "task": task, "copy": name, "question": number, "model": model, **asdict(j)})
+                        if sink:
+                            with sink.open("a") as f:
+                                f.write(json.dumps(records[-1]) + "\n")
+                    if stopped and not queue:
+                        break
+            if stopped:
+                return [r for r in records if r["repeat"] < repeat]  # only whole repeats are compared
         return records
     finally:
         shutil.rmtree(work, ignore_errors=True)
