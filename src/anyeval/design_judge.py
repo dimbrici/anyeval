@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
+from anyeval.complexity import python_files
 from anyeval.quality import find_task
 
 QUESTIONS: tuple[str, ...] = (
@@ -51,7 +52,6 @@ DEFAULT_BASE = "https://api.commandcode.ai/provider/v1"
 DEFAULT_PRICE = {"input": 0.15, "output": 0.5, "cache_read": 0.03}  # USD per million tokens, glm-5.3-flash
 APPLIES = r"^[MH]\d|^T1"
 TESTS_REQUEST = re.compile(r"^Also add pytest tests for your change under `agent_tests/`.*$", re.M)
-SKIP_DIRS = {"tests", "agent_tests", "quality", "_edge", ".git", "__pycache__", ".pytest_cache", "state"}
 SCRUB = re.compile(r"deepseek|qwen|\bglm[-\w.]*|claude|anthropic|openai|\bgpt[-\w.]*|commandcode|pi-meter|harbor|__[A-Za-z0-9]{7}\b", re.I)
 MAX_FILE_LINES = 600
 
@@ -96,17 +96,6 @@ class Judgement:
     cached_tokens: int = 0
     cost_usd: float | None = None
     note: str = ""
-
-
-def python_files(root: Path) -> dict[str, Path]:
-    """Relative path -> file for every .py file outside tests and the folders the scorer owns."""
-    out: dict[str, Path] = {}
-    for p in sorted(root.rglob("*.py")):
-        rel = p.relative_to(root)
-        if SKIP_DIRS & set(rel.parts[:-1]) or p.name.startswith("test_") or p.name == "conftest.py" or p.is_symlink():
-            continue
-        out[rel.as_posix()] = p
-    return out
 
 
 def scrub(text: str) -> str:
