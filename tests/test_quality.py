@@ -176,3 +176,35 @@ def test_help_says_host_mode_is_for_trusted_code_only(capsys):
     with pytest.raises(SystemExit):
         main(["--help"])
     assert "ONLY for trusted code" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_run_with_no_report_is_an_error_not_zero_of_zero(tmp_path, monkeypatch):
+    tasks, job = tmp_path / "tasks", tmp_path / "job"
+    make_task(tasks)
+    make_trial(job, "t__1", "T1", code=GOOD_CODE, agent_tests=AGENT_TESTS)
+    monkeypatch.setattr(quality.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+
+    [row] = score_job(tasks, job)
+
+    assert (row.edge, row.faults) == ("error", "error")
+
+
+def test_the_work_dir_is_where_the_inputs_are_copied(tmp_path):
+    tasks, job, work = tmp_path / "tasks", tmp_path / "job", tmp_path / "shared"
+    work.mkdir()
+    make_task(tasks)
+    make_trial(job, "t__1", "T1", code=GOOD_CODE, agent_tests=None)
+    seen = []
+    real = quality.run_pytest
+
+    def spy(tree, *a, **kw):
+        seen.append(tree)
+        return real(tree, *a, **kw)
+
+    quality.run_pytest = spy
+    try:
+        score_job(tasks, job, host=True, work_dir=work)
+    finally:
+        quality.run_pytest = real
+
+    assert seen and all(work in t.parents for t in seen)
