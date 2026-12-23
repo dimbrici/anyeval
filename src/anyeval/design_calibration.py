@@ -13,7 +13,7 @@ question) pair gets different answers across the repeats. Answers with a bad cit
 as no answer. For the open question, a false alarm is a clean copy with a valid finding; whether a
 finding on an `x-*` copy matches its `.md` is left to a person (the report lists them).
 
-Calls run one repeat at a time, so a stop on the budget leaves complete repeats. Every call is
+Calls run one repeat at a time, several at once, so a stop on the budget leaves whole repeats. Every call is
 appended to `--out` (JSON lines) as it finishes. Code is only read, never run.
 """
 
@@ -25,6 +25,7 @@ import re
 import shutil
 import tempfile
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Iterator, Sequence
@@ -59,19 +60,27 @@ def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None) -> Ite
                 yield task.name, patch.stem, number, patched
 
 
-def run(tasks: Path, models: Sequence[str], repeats: int, budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES) -> list[dict]:
+def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6) -> list[dict]:
+    """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
+
+    Calls go out `workers` at a time. Before each batch the budget is checked against the average cost
+    of the calls so far; a stop leaves out the repeat it interrupted, so every repeat returned is whole.
+    """
     work = Path(tempfile.mkdtemp(prefix="calibration-"))
     try:
         cases = list(copies(tasks, pattern, work))
         records: list[dict] = []
         spent = 0.0
-        for repeat in range(1, repeats + 1):
-            for task, name, number, case in cases:
-                for model in models:
-                    average = spent / len(records) if records else 0.0
-                    if spent + average > budget:
-                        return [r for r in records if r["repeat"] < repeat]  # only whole repeats are compared
-                    j = judge_case(case, name, chat, model, PRICES.get(model, DEFAULT_PRICE))
+        for repeat in range(1, max(models.values()) + 1):
+            jobs = [(task, name, number, case, model) for task, name, number, case in cases for model in models if repeat <= models[model]]
+            for start in range(0, len(jobs), workers):
+                batch = jobs[start : start + workers]
+                average = spent / len(records) if records else 0.0
+                if spent + average * len(batch) > budget:
+                    return [r for r in records if r["repeat"] < repeat]
+                with ThreadPoolExecutor(len(batch)) as pool:
+                    judged = list(pool.map(lambda job: judge_case(job[3], job[1], chat, job[4], PRICES.get(job[4], DEFAULT_PRICE)), batch))
+                for (task, name, number, _, model), j in zip(batch, judged):
                     spent += j.cost_usd or 0.0
                     records.append({"repeat": repeat, "task": task, "copy": name, "question": number, "model": model, **asdict(j)})
                     if sink:
@@ -123,7 +132,7 @@ def summarise(records: Sequence[dict]) -> dict:
                 per_q[q]["flips"] += len(set(answers)) > 1
                 top = max(set(answers), key=answers.count)
                 majority[(model, task, copy, q)] = top
-        out["models"][model] = {"questions": per_q, "open": open_stats, "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 4), "calls": len(rows)}
+        out["models"][model] = {"questions": per_q, "open": open_stats, "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 4), "calls": len(rows), "repeats": len({r["repeat"] for r in rows})}
     models = list(by_model)
     if len(models) == 2:
         a, b = models
@@ -144,9 +153,9 @@ def _raised(record: dict) -> bool:
 def report(summary: dict) -> str:
     lines = [f"Repeats compared: {summary['repeats']}"]
     for model, data in summary["models"].items():
-        lines += ["", f"### {model} ({data['calls']} calls, ${data['cost_usd']})", "| question | catches | false alarms | flips |", "|---|---|---|---|"]
+        lines += ["", f"### {model} ({data['calls']} calls, {data['repeats']} repeat(s), ${data['cost_usd']})", "| question | catches | false alarms | flips |", "|---|---|---|---|"]
         for q, s in data["questions"].items():
-            lines.append(f"| Q{q} {QUESTIONS[q - 1][:48]} | {s['catches']}/{s['patched']} | {s['false_alarms']}/{s['clean']} | {s['flips']}/{s['pairs']} |")
+            lines.append(f"| Q{q} {QUESTIONS[q - 1][:48]} | {s['catches']}/{s['patched']} | {s['false_alarms']}/{s['clean']} | " + (f"{s['flips']}/{s['pairs']}" if data["repeats"] > 1 else "n/a") + " |")
         o = data["open"]
         lines.append(f"\nOpen question: {o['false_alarms']}/{o['clean']} clean copies got a finding; {len(o['x_findings'])} findings on {o['x_copies']} x copies (match each to its .md by hand).")
     if summary["compared"]:
@@ -157,18 +166,18 @@ def report(summary: dict) -> str:
 def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
     parser = argparse.ArgumentParser(prog="anyeval.design_calibration", description="Check the design judge on solutions with one planted design flaw.")
     parser.add_argument("tasks", type=Path)
-    parser.add_argument("--models", required=True, help="comma-separated judge model ids")
+    parser.add_argument("--models", required=True, help="comma-separated judge model ids; `id=N` gives that model N repeats instead of --repeats")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--budget", type=float, default=0.5, help="stop before the total cost (USD) would pass this")
     parser.add_argument("--out", type=Path, help="append every call as a JSON line")
     parser.add_argument("--dry-run", action="store_true", help="list the copies and the number of calls, call no model")
     args = parser.parse_args(argv)
-    models = args.models.split(",")
+    models = {m.partition("=")[0]: int(m.partition("=")[2] or args.repeats) for m in args.models.split(",")}
     if args.dry_run:
         rows = list(copies(args.tasks))
-        print(f"{len(rows)} copies x {len(models)} models x {args.repeats} repeats = {len(rows) * len(models) * args.repeats} calls")
+        print(f"{len(rows)} copies, {sum(models.values())} judge-repeats = {len(rows) * sum(models.values())} calls")
         return 0
-    records = run(args.tasks, models, args.repeats, args.budget, chat or http_chat, args.out)
+    records = run(args.tasks, models, args.budget, chat or http_chat, args.out)
     print(report(summarise(records)), end="")
     return 0
 

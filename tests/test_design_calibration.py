@@ -61,7 +61,7 @@ def test_an_open_finding_needs_a_valid_citation():
 
 
 def test_a_catch_is_a_no_on_the_patched_copy_and_a_false_alarm_a_no_on_the_clean_copy(tmp_path):
-    records = run(make(tmp_path), ["m1"], 3, 1.0, judge_that_flags(finding="dead variable"))
+    records = run(make(tmp_path), {"m1": 3}, 1.0, judge_that_flags(finding="dead variable"))
 
     summary = summarise(records)
     q9 = summary["models"]["m1"]["questions"][9]
@@ -77,7 +77,7 @@ def test_a_judge_that_flips_between_repeats_is_counted(tmp_path):
         answers = [{"q": q, "answer": "no" if q == 1 and n % 2 else "yes", "cite": "mod.py:5", "why": ""} for q in range(1, 11)]
         return json.dumps({"answers": answers}), {"prompt_tokens": 10, "completion_tokens": 10}
 
-    summary = summarise(run(make(tmp_path), ["m1"], 2, 1.0, chat))
+    summary = summarise(run(make(tmp_path), {"m1": 2}, 1.0, chat))
 
     assert summary["models"]["m1"]["questions"][1]["flips"] == 3 and summary["models"]["m1"]["questions"][2]["flips"] == 0
 
@@ -87,7 +87,7 @@ def test_two_judges_that_differ_are_counted(tmp_path):
         answers = [{"q": q, "answer": "yes" if model == "a" else "no", "cite": "mod.py:5", "why": ""} for q in range(1, 11)]
         return json.dumps({"answers": answers}), {"prompt_tokens": 10, "completion_tokens": 10}
 
-    summary = summarise(run(make(tmp_path), ["a", "b"], 1, 1.0, chat))
+    summary = summarise(run(make(tmp_path), {"a": 1, "b": 1}, 1.0, chat))
 
     assert summary["disagreements"] == summary["compared"] == 30
 
@@ -96,18 +96,24 @@ def test_the_budget_stops_the_calls_and_only_whole_repeats_are_compared(tmp_path
     def chat(messages, model):
         return json.dumps({"answers": []}), {"prompt_tokens": 1_000_000, "completion_tokens": 0}  # $0.15 a call
 
-    records = run(make(tmp_path), ["z-ai/glm-5.3-flash"], 3, 0.4, chat)
+    records = run(make(tmp_path), {"z-ai/glm-5.3-flash": 3}, 0.4, chat, workers=1)
 
     assert records == [] and summarise(records)["repeats"] == 0
 
 
 def test_the_report_names_each_question_and_the_open_question(tmp_path):
-    text = report(summarise(run(make(tmp_path), ["m1"], 1, 1.0, judge_that_flags())))
+    text = report(summarise(run(make(tmp_path), {"m1": 1}, 1.0, judge_that_flags())))
 
     assert "Q9 " in text and "Open question" in text
 
 
 def test_dry_run_lists_calls_without_a_model(tmp_path, capsys):
-    assert main([str(make(tmp_path)), "--models", "a,b", "--dry-run"]) == 0
+    assert main([str(make(tmp_path)), "--models", "a,b=1", "--dry-run"]) == 0
 
-    assert "3 copies x 2 models x 3 repeats = 18 calls" in capsys.readouterr().out
+    assert "3 copies, 4 judge-repeats = 12 calls" in capsys.readouterr().out
+
+
+def test_a_model_can_get_fewer_repeats_than_another(tmp_path):
+    records = run(make(tmp_path), {"a": 3, "b": 1}, 1.0, judge_that_flags())
+
+    assert sum(r["model"] == "a" for r in records) == 9 and sum(r["model"] == "b" for r in records) == 3
