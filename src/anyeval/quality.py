@@ -132,6 +132,8 @@ def edge_score(task: Path, app: Path, work: Path, *, host: bool, image: str) -> 
     shutil.copytree(app, tree, ignore=IGNORED, symlinks=True)
     shutil.copytree(edge, tree / "_edge", symlinks=True)
     outcome = run_pytest(tree, "_edge", host=host, image=image)
+    if outcome.timed_out:
+        return "error"
     return f"{len(outcome.passed)}/{len(outcome.passed | outcome.failed)}"
 
 
@@ -147,7 +149,10 @@ def faults_score(task: Path, app: Path, work: Path, *, host: bool, image: str) -
     own = work / "ref-run"
     shutil.copytree(reference, own, symlinks=True)
     shutil.copytree(agent_tests, own / "agent_tests", ignore=IGNORED, symlinks=True)
-    valid = run_pytest(own, "agent_tests", host=host, image=image).passed
+    ran = run_pytest(own, "agent_tests", host=host, image=image)
+    valid = ran.passed
+    if ran.timed_out:
+        return "error", "no test report on the reference run (timeout, or the container saw no input: see --work-dir)"
     if not valid:
         return f"0/{total}", "no valid agent tests"
     caught = 0
@@ -169,7 +174,7 @@ def find_task(tasks: Path, name: str) -> Path | None:
     return None
 
 
-def score_trial(trial: Path, tasks: Path, *, host: bool, image: str) -> QualityRow:
+def score_trial(trial: Path, tasks: Path, *, host: bool, image: str, work_dir: Path | None = None) -> QualityRow:
     result = json.loads((trial / "result.json").read_text())
     name = result.get("task_name") or ""
     task = find_task(tasks, name)
@@ -178,16 +183,16 @@ def score_trial(trial: Path, tasks: Path, *, host: bool, image: str) -> QualityR
     app = trial / "artifacts" / "app"
     if not app.is_dir():
         return QualityRow(trial.name, name, "n/a", "n/a", "no saved artifact")
-    with tempfile.TemporaryDirectory(prefix="anyeval-quality-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="anyeval-quality-", dir=work_dir) as tmp:
         work = Path(tmp)
         edge = edge_score(task, app, work, host=host, image=image)
         faults, note = faults_score(task, app, work, host=host, image=image)
     return QualityRow(trial.name, name, edge, faults, note)
 
 
-def score_job(tasks: Path, job: Path, *, host: bool = False, image: str = DEFAULT_IMAGE) -> list[QualityRow]:
+def score_job(tasks: Path, job: Path, *, host: bool = False, image: str = DEFAULT_IMAGE, work_dir: Path | None = None) -> list[QualityRow]:
     trials = sorted(p for p in Path(job).iterdir() if p.is_dir() and (p / "result.json").exists())
-    return [score_trial(t, Path(tasks), host=host, image=image) for t in trials]
+    return [score_trial(t, Path(tasks), host=host, image=image, work_dir=work_dir) for t in trials]
 
 
 def render(rows: Sequence[QualityRow]) -> str:
@@ -202,9 +207,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("job", type=Path, help="a Harbor job folder")
     parser.add_argument("--image", default=DEFAULT_IMAGE, help="docker image with python and pytest (default: %(default)s, see eval/img/Dockerfile.quality)")
     parser.add_argument("--host", action="store_true", help="run pytest on this machine, not in docker. ONLY for trusted code such as reference solutions; an agent's code and tests are untrusted.")
+    parser.add_argument("--work-dir", type=Path, default=None, help="where to copy the inputs before mounting them (default: the system temp folder). With Colima or another VM, pick a folder the VM shares with the host, or the container sees an empty input.")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    rows = score_job(args.tasks, args.job, host=args.host, image=args.image)
+    rows = score_job(args.tasks, args.job, host=args.host, image=args.image, work_dir=args.work_dir)
     print(json.dumps([asdict(r) for r in rows], indent=2) if args.json else render(rows), end="" if not args.json else "\n")
     return 0
 
