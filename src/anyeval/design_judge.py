@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -254,11 +255,15 @@ def http_chat(messages: list[dict], model: str) -> tuple[str, dict]:
     key = os.environ["COMMANDCODE_API_KEY"]
     body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": 6000}).encode()
     req = urllib.request.Request(f"{base}/chat/completions", data=body, headers={"authorization": f"Bearer {key}", "content-type": "application/json", "user-agent": "anyeval-design-judge/0.1"})
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            data = json.loads(resp.read())
-    except urllib.error.HTTPError as err:
-        raise RuntimeError(f"model call failed: HTTP {err.code} {err.read()[:300].decode(errors='replace')}") from None
+    for attempt in range(3):  # a busy provider answers 5xx now and then: wait and ask again, twice at most
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = json.loads(resp.read())
+            break
+        except urllib.error.HTTPError as err:
+            if err.code < 500 or attempt == 2:
+                raise RuntimeError(f"model call failed: HTTP {err.code} {err.read()[:300].decode(errors='replace')}") from None
+            time.sleep(5 * (attempt + 1))
     return data["choices"][0]["message"]["content"], data.get("usage") or {}
 
 
