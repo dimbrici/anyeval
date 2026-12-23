@@ -77,7 +77,7 @@ def test_a_judge_that_flips_between_repeats_is_counted(tmp_path):
         answers = [{"q": q, "answer": "no" if q == 1 and n % 2 else "yes", "cite": "mod.py:5", "why": ""} for q in range(1, 11)]
         return json.dumps({"answers": answers}), {"prompt_tokens": 10, "completion_tokens": 10}
 
-    summary = summarise(run(make(tmp_path), {"m1": 2}, 1.0, chat))
+    summary = summarise(run(make(tmp_path), {"m1": 2}, 1.0, chat, workers=1))
 
     assert summary["models"]["m1"]["questions"][1]["flips"] == 3 and summary["models"]["m1"]["questions"][2]["flips"] == 0
 
