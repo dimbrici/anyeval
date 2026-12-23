@@ -253,17 +253,17 @@ def http_chat(messages: list[dict], model: str) -> tuple[str, dict]:
     """One non-streaming chat completion. Returns the reply text and the usage numbers."""
     base = os.environ.get("COMMANDCODE_API_BASE", DEFAULT_BASE).rstrip("/")
     key = os.environ["COMMANDCODE_API_KEY"]
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": 6000}).encode()
+    body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": 16000}).encode()
     req = urllib.request.Request(f"{base}/chat/completions", data=body, headers={"authorization": f"Bearer {key}", "content-type": "application/json", "user-agent": "anyeval-design-judge/0.1"})
-    for attempt in range(3):  # a busy provider answers 5xx now and then: wait and ask again, twice at most
+    for attempt in range(5):  # a busy provider answers 5xx or 429 now and then: wait and ask again, four times at most
         try:
             with urllib.request.urlopen(req, timeout=300) as resp:
                 data = json.loads(resp.read())
             break
         except urllib.error.HTTPError as err:
-            if err.code < 500 or attempt == 2:
+            if (err.code < 500 and err.code != 429) or attempt == 4:
                 raise RuntimeError(f"model call failed: HTTP {err.code} {err.read()[:300].decode(errors='replace')}") from None
-            time.sleep(5 * (attempt + 1))
+            time.sleep(10 * (attempt + 1))
     return data["choices"][0]["message"].get("content") or "", data.get("usage") or {}  # a reasoning model can spend its whole allowance thinking and return no text
 
 

@@ -13,7 +13,7 @@ question) pair gets different answers across the repeats. Answers with a bad cit
 as no answer. For the open question, a false alarm is a clean copy with a valid finding; whether a
 finding on an `x-*` copy matches its `.md` is left to a person (the report lists them).
 
-Calls run one repeat at a time, many at once, so a stop on the budget leaves whole repeats. Every call is
+Run it again on the same --out to redo only the calls that failed. Calls run one repeat at a time, many at once, so a stop on the budget leaves whole repeats. Every call is
 appended to `--out` (JSON lines) as it finishes. Code is only read, never run.
 """
 
@@ -60,6 +60,11 @@ def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None) -> Ite
                 yield task.name, patch.stem, number, patched
 
 
+def finished(record: dict) -> bool:
+    """A call that came back with a usable reply: no error, and at least one answer that is not 'no answer'."""
+    return not record["note"] and any(a["problem"] != "no answer" for a in record["answers"])
+
+
 def safely(case: Case, name: str, chat: Chat, model: str) -> Judgement:
     """One judgement; a call that fails for good is recorded with its error, so the rest of the run goes on."""
     try:
@@ -68,7 +73,7 @@ def safely(case: Case, name: str, chat: Chat, model: str) -> Judgement:
         return Judgement(name, case.task, model, note=f"call failed: {err}"[:300])
 
 
-def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 16) -> list[dict]:
+def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6) -> list[dict]:
     """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
 
     Up to `workers` calls are in flight. Before each new call the budget is checked against the average cost
@@ -78,15 +83,21 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
     try:
         cases = list(copies(tasks, pattern, work))
         records: list[dict] = []
-        spent = 0.0
+        if sink and sink.exists():  # resume: keep what an earlier run finished, redo what failed
+            earlier = [json.loads(line) for line in sink.read_text().splitlines() if line.strip()]
+            records = [r for r in earlier if finished(r)]
+            spent = sum(r["cost_usd"] or 0 for r in earlier)  # failed calls were billed too; the file keeps them
+        else:
+            spent = 0.0
+        seen = {(r["repeat"], r["task"], r["copy"], r["model"]) for r in records}
         for repeat in range(1, max(models.values()) + 1):
-            jobs = [(task, name, number, case, model) for task, name, number, case in cases for model in models if repeat <= models[model]]
+            jobs = [(task, name, number, case, model) for task, name, number, case in cases for model in models if repeat <= models[model] and (repeat, task, name, model) not in seen]
             stopped = False
             with ThreadPoolExecutor(workers) as pool:
                 pending: dict = {}
                 queue = list(reversed(jobs))
                 while queue or pending:
-                    average = spent / len(records) if records else 0.0
+                    average = spent / len(records) if records else 0.0  # (money spent on failed calls is part of the average)
                     while queue and len(pending) < workers and not stopped:
                         if spent + average * (len(pending) + 1) > budget:
                             stopped = True
@@ -122,7 +133,9 @@ def said(record: dict, q: int) -> str:
 
 
 def summarise(records: Sequence[dict]) -> dict:
-    out: dict = {"models": {}, "disagreements": 0, "compared": 0, "repeats": len({r["repeat"] for r in records})}
+    failed = sum(not finished(r) for r in records)
+    records = [r for r in records if finished(r)]
+    out: dict = {"failed_calls": failed, "models": {}, "disagreements": 0, "compared": 0, "repeats": len({r["repeat"] for r in records})}
     by_model = defaultdict(list)
     for r in records:
         by_model[r["model"]].append(r)
@@ -173,7 +186,7 @@ def _raised(record: dict) -> bool:
 
 
 def report(summary: dict) -> str:
-    lines = [f"Repeats compared: {summary['repeats']}"]
+    lines = [f"Repeats compared: {summary['repeats']}; calls with no usable reply (left out): {summary['failed_calls']}"]
     for model, data in summary["models"].items():
         lines += ["", f"### {model} ({data['calls']} calls, {data['repeats']} repeat(s), ${data['cost_usd']})", "| question | catches | false alarms | flips |", "|---|---|---|---|"]
         for q, s in data["questions"].items():

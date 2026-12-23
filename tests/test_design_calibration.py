@@ -128,3 +128,20 @@ def test_a_call_that_fails_is_recorded_and_the_run_goes_on(tmp_path):
     records = run(make(tmp_path), {"bad": 1, "good": 1}, 1.0, chat)
 
     assert len(records) == 6 and all("HTTP 500" in r["note"] for r in records if r["model"] == "bad")
+
+
+def test_a_second_run_on_the_same_file_redoes_only_the_calls_that_failed(tmp_path):
+    state = {"fail": True}
+
+    def chat(messages, model):
+        if state["fail"] and model == "b":
+            raise RuntimeError("HTTP 429")
+        return json.dumps({"answers": [{"q": q, "answer": "yes", "cite": "mod.py:5", "why": ""} for q in range(1, 11)]}), {"prompt_tokens": 10, "completion_tokens": 10}
+
+    tasks, sink = make(tmp_path), tmp_path / "calls.jsonl"
+    first = run(tasks, {"a": 1, "b": 1}, 1.0, chat, sink)
+    state["fail"] = False
+    second = run(tasks, {"a": 1, "b": 1}, 1.0, chat, sink)
+
+    assert sum(bool(r["note"]) for r in first) == 3 and sum(bool(r["note"]) for r in second) == 0 and len(second) == 6
+    assert len(sink.read_text().splitlines()) == 9  # 6 first time, 3 redone
