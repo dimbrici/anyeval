@@ -98,7 +98,7 @@ def test_the_budget_stops_the_calls_and_only_whole_repeats_are_compared(tmp_path
 
     records = run(make(tmp_path), ["z-ai/glm-5.3-flash"], 3, 0.4, chat)
 
-    assert len(records) == 2 < 9 and summarise(records)["repeats"] == 0
+    assert records == [] and summarise(records)["repeats"] == 0
 
 
 def test_the_report_names_each_question_and_the_open_question(tmp_path):
