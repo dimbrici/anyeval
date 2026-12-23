@@ -54,6 +54,7 @@ DEFAULT_PRICE = {"input": 0.15, "output": 0.5, "cache_read": 0.03}  # USD per mi
 PRICES = {  # USD per million tokens, from the commandcode provider's price list
     "z-ai/glm-5.3-flash": DEFAULT_PRICE,
     "Qwen/Qwen3.8-Flash": {"input": 0.16, "output": 0.47, "cache_read": 0.016},
+    "minimax/minimax-m3.1-flash": {"input": 0.15, "output": 0.6, "cache_read": 0.015},
 }
 OPEN_QUESTION = (
     "Besides the numbered questions: is there an anti-pattern, or a design decision that does not fit this task "

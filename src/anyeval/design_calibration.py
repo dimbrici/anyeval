@@ -85,7 +85,7 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
         records: list[dict] = []
         if sink and sink.exists():  # resume: keep what an earlier run finished, redo what failed
             earlier = [json.loads(line) for line in sink.read_text().splitlines() if line.strip()]
-            records = [r for r in earlier if finished(r)]
+            records = [r for r in earlier if finished(r) and r["model"] in models]
             spent = sum(r["cost_usd"] or 0 for r in earlier)  # failed calls were billed too; the file keeps them
         else:
             spent = 0.0
