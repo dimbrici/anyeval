@@ -97,7 +97,7 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
                 pending: dict = {}
                 queue = list(reversed(jobs))
                 while queue or pending:
-                    average = spent / len(records) if records else 0.0  # (money spent on failed calls is part of the average)
+                    average = sum(r["cost_usd"] or 0 for r in records) / len(records) if records else 0.0
                     while queue and len(pending) < workers and not stopped:
                         if spent + average * (len(pending) + 1) > budget:
                             stopped = True
@@ -163,8 +163,9 @@ def summarise(records: Sequence[dict]) -> dict:
         for (task, copy), group in groups.items():
             for q in range(1, len(QUESTIONS) + 1):
                 answers = [said(r, q) for r in group]
-                per_q[q]["pairs"] += 1
-                per_q[q]["flips"] += len(set(answers)) > 1
+                if len(group) > 1:  # a copy judged once says nothing about steadiness
+                    per_q[q]["pairs"] += 1
+                    per_q[q]["flips"] += len(set(answers)) > 1
                 top = max(set(answers), key=answers.count)
                 majority[(model, task, copy, q)] = top
         out["models"][model] = {"questions": per_q, "open": open_stats, "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 4), "calls": len(rows), "repeats": len({r["repeat"] for r in rows})}
