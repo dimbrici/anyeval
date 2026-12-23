@@ -201,18 +201,27 @@ def report(summary: dict) -> str:
 def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
     parser = argparse.ArgumentParser(prog="anyeval.design_calibration", description="Check the design judge on solutions with one planted design flaw.")
     parser.add_argument("tasks", type=Path)
-    parser.add_argument("--models", required=True, help="comma-separated judge model ids; `id=N` gives that model N repeats instead of --repeats")
+    parser.add_argument("--models", default="", help="comma-separated judge model ids; `id=N` gives that model N repeats instead of --repeats")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--budget", type=float, default=0.5, help="stop before the total cost (USD) would pass this")
     parser.add_argument("--out", type=Path, help="append every call as a JSON line")
+    parser.add_argument("--pattern", default=APPLIES, help="only tasks whose name matches (default: medium and hard tasks)")
+    parser.add_argument("--report", type=Path, help="no calls: summarise a finished --out file")
     parser.add_argument("--dry-run", action="store_true", help="list the copies and the number of calls, call no model")
     args = parser.parse_args(argv)
+    if args.report:
+        rows = [json.loads(line) for line in args.report.read_text().splitlines() if line.strip()]
+        kept = {(r["repeat"], r["task"], r["copy"], r["model"]): r for r in rows if finished(r)}
+        summary = summarise(list(kept.values()))
+        summary["failed_calls"] = len(rows) - len(kept)  # includes calls that were redone
+        print(report(summary), end="")
+        return 0
     models = {m.partition("=")[0]: int(m.partition("=")[2] or args.repeats) for m in args.models.split(",")}
     if args.dry_run:
-        rows = list(copies(args.tasks))
+        rows = list(copies(args.tasks, args.pattern))
         print(f"{len(rows)} copies, {sum(models.values())} judge-repeats = {len(rows) * sum(models.values())} calls")
         return 0
-    records = run(args.tasks, models, args.budget, chat or http_chat, args.out)
+    records = run(args.tasks, models, args.budget, chat or http_chat, args.out, args.pattern)
     print(report(summarise(records)), end="")
     return 0
 
