@@ -4,7 +4,6 @@ Tooling for evaluating coding-agent harnesses.
 
 - [eval-trace](eval-trace/README.md): per-step timing and cost of an eval trial, loaded into a local MLflow.
 - [quality](#quality-scores): edge tests and planted faults, scored on a finished trial's saved `/app`. Never changes a reward.
-
 - [complexity](#complexity-scores): how much code a trial added and how tangled it is, next to the reference solution's numbers.
 
 ## Quality scores
