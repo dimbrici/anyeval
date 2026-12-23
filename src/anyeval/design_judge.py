@@ -264,7 +264,7 @@ def http_chat(messages: list[dict], model: str) -> tuple[str, dict]:
             if err.code < 500 or attempt == 2:
                 raise RuntimeError(f"model call failed: HTTP {err.code} {err.read()[:300].decode(errors='replace')}") from None
             time.sleep(5 * (attempt + 1))
-    return data["choices"][0]["message"]["content"], data.get("usage") or {}
+    return data["choices"][0]["message"].get("content") or "", data.get("usage") or {}  # a reasoning model can spend its whole allowance thinking and return no text
 
 
 def cost(usage: dict, price: dict) -> tuple[int, int, int, float]:

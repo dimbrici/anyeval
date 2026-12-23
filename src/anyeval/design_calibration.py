@@ -60,6 +60,14 @@ def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None) -> Ite
                 yield task.name, patch.stem, number, patched
 
 
+def safely(case: Case, name: str, chat: Chat, model: str) -> Judgement:
+    """One judgement; a call that fails for good is recorded with its error, so the rest of the run goes on."""
+    try:
+        return judge_case(case, name, chat, model, PRICES.get(model, DEFAULT_PRICE))
+    except Exception as err:  # noqa: BLE001 - any failure of one call must not end the run
+        return Judgement(name, case.task, model, note=f"call failed: {err}"[:300])
+
+
 def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 16) -> list[dict]:
     """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
 
@@ -84,7 +92,7 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
                             stopped = True
                             break
                         job = queue.pop()
-                        pending[pool.submit(judge_case, job[3], job[1], chat, job[4], PRICES.get(job[4], DEFAULT_PRICE))] = job
+                        pending[pool.submit(safely, job[3], job[1], chat, job[4])] = job
                     if not pending:
                         break
                     done, _ = wait(pending, return_when=FIRST_COMPLETED)

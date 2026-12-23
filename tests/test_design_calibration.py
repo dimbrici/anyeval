@@ -117,3 +117,14 @@ def test_a_model_can_get_fewer_repeats_than_another(tmp_path):
     records = run(make(tmp_path), {"a": 3, "b": 1}, 1.0, judge_that_flags())
 
     assert sum(r["model"] == "a" for r in records) == 9 and sum(r["model"] == "b" for r in records) == 3
+
+
+def test_a_call_that_fails_is_recorded_and_the_run_goes_on(tmp_path):
+    def chat(messages, model):
+        if model == "bad":
+            raise RuntimeError("HTTP 500")
+        return json.dumps({"answers": []}), {"prompt_tokens": 10, "completion_tokens": 10}
+
+    records = run(make(tmp_path), {"bad": 1, "good": 1}, 1.0, chat)
+
+    assert len(records) == 6 and all("HTTP 500" in r["note"] for r in records if r["model"] == "bad")
