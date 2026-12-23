@@ -145,3 +145,14 @@ def test_a_second_run_on_the_same_file_redoes_only_the_calls_that_failed(tmp_pat
 
     assert sum(bool(r["note"]) for r in first) == 3 and sum(bool(r["note"]) for r in second) == 0 and len(second) == 6
     assert len(sink.read_text().splitlines()) == 9  # 6 first time, 3 redone
+
+
+def test_a_patched_copy_whose_clean_twin_failed_still_counts_as_patched(tmp_path):
+    def chat(messages, model):
+        if "unused = 1" not in messages[-1]["content"]:
+            return "", {"prompt_tokens": 10, "completion_tokens": 10}  # the clean copy comes back empty
+        return json.dumps({"answers": [{"q": q, "answer": "no", "cite": "mod.py:5", "why": ""} for q in range(1, 11)]}), {"prompt_tokens": 10, "completion_tokens": 10}
+
+    q9 = summarise(run(make(tmp_path), {"m1": 1}, 1.0, chat))["models"]["m1"]["questions"][9]
+
+    assert (q9["catches"], q9["patched"], q9["clean"]) == (1, 1, 0)

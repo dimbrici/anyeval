@@ -54,6 +54,7 @@ DEFAULT_PRICE = {"input": 0.15, "output": 0.5, "cache_read": 0.03}  # USD per mi
 PRICES = {  # USD per million tokens, from the commandcode provider's price list
     "z-ai/glm-5.3-flash": DEFAULT_PRICE,
     "Qwen/Qwen3.8-Flash": {"input": 0.16, "output": 0.47, "cache_read": 0.016},
+    "tencent/hy4-flash": {"input": 0.07, "output": 0.281, "cache_read": 0.003},
     "google/gemini-3.1-flash-lite": {"input": 0.25, "output": 1.5, "cache_read": 0.03},
     "minimax/minimax-m3.1-flash": {"input": 0.15, "output": 0.6, "cache_read": 0.015},
 }

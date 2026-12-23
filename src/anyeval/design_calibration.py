@@ -158,8 +158,10 @@ def summarise(records: Sequence[dict]) -> dict:
                 q = r["question"]
                 per_q[q]["patched"] += 1
                 per_q[q]["catches"] += said(r, q) == "no"
-                per_q[q]["clean"] += 1
-                per_q[q]["false_alarms"] += said(clean[(r["task"], r["repeat"])], q) == "no"
+                twin = clean.get((r["task"], r["repeat"]))  # the clean copy of the same task and repeat, when its call worked
+                if twin:
+                    per_q[q]["clean"] += 1
+                    per_q[q]["false_alarms"] += said(twin, q) == "no"
         for (task, copy), group in groups.items():
             for q in range(1, len(QUESTIONS) + 1):
                 answers = [said(r, q) for r in group]
