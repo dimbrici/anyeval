@@ -1,0 +1,233 @@
+"""Check the design judge on solutions with one planted flaw, no job folder needed.
+
+    python -m anyeval.design_calibration TASKS --models A,B [--repeats 3] [--budget 0.5] [--out FILE] [--dry-run]
+
+For each medium or hard task with `quality/design/*.patch`, the reference (environment/repo with
+solution/overlay on top) is the clean copy, and the reference with one patch applied is a patched
+copy. `q<N>-*.patch` plants a flaw for question N; `x-*.patch` plants one the ten questions do not
+name (its `.md` says what a good finding looks like). Every copy is judged by every model, repeated.
+
+Per question N, for the judge: a catch is a patched copy that answers "no" to question N; a false
+alarm is the clean copy of the same task answering "no" to N; steadiness is how often a (copy,
+question) pair gets different answers across the repeats. Answers with a bad citation count
+as no answer. For the open question, a false alarm is a clean copy with a valid finding; whether a
+finding on an `x-*` copy matches its `.md` is left to a person (the report lists them).
+
+Run it again on the same --out to redo only the calls that failed. Calls run one repeat at a time, many at once, so a stop on the budget leaves whole repeats. Every call is
+appended to `--out` (JSON lines) as it finishes. Code is only read, never run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import tempfile
+from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import asdict
+from pathlib import Path
+from typing import Iterator, Sequence
+
+from anyeval.design_judge import APPLIES, DEFAULT_PRICE, PRICES, QUESTIONS, Case, Chat, Judgement, build_case, http_chat, judge_case, prompt
+from anyeval.quality import apply_patch, build_reference
+
+PATCH = re.compile(r"^(q(?P<q>\d+)|x)-.+\.patch$")
+
+
+def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None) -> Iterator[tuple[str, str, int | None, Case]]:
+    """(task, copy name, question number or None, case): the clean copy first, then each patched copy."""
+    rx = re.compile(pattern)
+    work = work or Path(tempfile.mkdtemp(prefix="calibration-"))
+    for task in sorted(p for p in Path(tasks).iterdir() if (p / "quality" / "design").is_dir() and rx.search(p.name)):
+        patches = sorted(f for f in (task / "quality" / "design").glob("*.patch") if PATCH.match(f.name))
+        if not patches:
+            continue
+        clean = build_reference(task, work / task.name / "clean")
+        case = build_case(task, clean)
+        if case is None:
+            continue
+        yield task.name, "clean", None, case
+        for patch in patches:
+            tree = work / task.name / patch.stem
+            shutil.copytree(clean, tree, symlinks=True)
+            if not apply_patch(tree, patch):
+                raise SystemExit(f"{task.name}: {patch.name} does not apply to the reference")
+            patched = build_case(task, tree)
+            number = int(PATCH.match(patch.name)["q"]) if PATCH.match(patch.name)["q"] else None
+            if patched is not None:
+                yield task.name, patch.stem, number, patched
+
+
+def finished(record: dict) -> bool:
+    """A call that came back with a usable reply: no error, and at least one answer that is not 'no answer'."""
+    return not record["note"] and any(a["problem"] != "no answer" for a in record["answers"])
+
+
+def safely(case: Case, name: str, chat: Chat, model: str) -> Judgement:
+    """One judgement; a call that fails for good is recorded with its error, so the rest of the run goes on."""
+    try:
+        return judge_case(case, name, chat, model, PRICES.get(model, DEFAULT_PRICE))
+    except Exception as err:  # noqa: BLE001 - any failure of one call must not end the run
+        return Judgement(name, case.task, model, note=f"call failed: {err}"[:300])
+
+
+def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6) -> list[dict]:
+    """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
+
+    Up to `workers` calls are in flight. Before each new call the budget is checked against the average cost
+    of the calls so far, counting those in flight; a stop leaves out the repeat it interrupted, so every repeat returned is whole.
+    """
+    work = Path(tempfile.mkdtemp(prefix="calibration-"))
+    try:
+        cases = list(copies(tasks, pattern, work))
+        records: list[dict] = []
+        if sink and sink.exists():  # resume: keep what an earlier run finished, redo what failed
+            earlier = [json.loads(line) for line in sink.read_text().splitlines() if line.strip()]
+            records = [r for r in earlier if finished(r) and r["model"] in models]
+            spent = sum(r["cost_usd"] or 0 for r in earlier)  # failed calls were billed too; the file keeps them
+        else:
+            spent = 0.0
+        seen = {(r["repeat"], r["task"], r["copy"], r["model"]) for r in records}
+        for repeat in range(1, max(models.values()) + 1):
+            jobs = [(task, name, number, case, model) for task, name, number, case in cases for model in models if repeat <= models[model] and (repeat, task, name, model) not in seen]
+            stopped = False
+            with ThreadPoolExecutor(workers) as pool:
+                pending: dict = {}
+                queue = list(reversed(jobs))
+                while queue or pending:
+                    average = sum(r["cost_usd"] or 0 for r in records) / len(records) if records else 0.0
+                    while queue and len(pending) < workers and not stopped:
+                        if spent + average * (len(pending) + 1) > budget:
+                            stopped = True
+                            break
+                        job = queue.pop()
+                        pending[pool.submit(safely, job[3], job[1], chat, job[4])] = job
+                    if not pending:
+                        break
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        task, name, number, _, model = pending.pop(future)
+                        j = future.result()
+                        spent += j.cost_usd or 0.0
+                        records.append({"repeat": repeat, "task": task, "copy": name, "question": number, "model": model, **asdict(j)})
+                        if sink:
+                            with sink.open("a") as f:
+                                f.write(json.dumps(records[-1]) + "\n")
+                    if stopped and not queue:
+                        break
+            if stopped:
+                return [r for r in records if r["repeat"] < repeat]  # only whole repeats are compared
+        return records
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def said(record: dict, q: int) -> str:
+    """The answer to question q, or '' when it is missing or its citation is not valid."""
+    for a in record["answers"]:
+        if a["q"] == q and a["valid"]:
+            return a["answer"]
+    return ""
+
+
+def summarise(records: Sequence[dict]) -> dict:
+    failed = sum(not finished(r) for r in records)
+    records = [r for r in records if finished(r)]
+    out: dict = {"failed_calls": failed, "models": {}, "disagreements": 0, "compared": 0, "repeats": len({r["repeat"] for r in records})}
+    by_model = defaultdict(list)
+    for r in records:
+        by_model[r["model"]].append(r)
+    majority: dict[tuple, str] = {}
+    for model, rows in by_model.items():
+        clean = {(r["task"], r["repeat"]): r for r in rows if r["copy"] == "clean"}
+        per_q = {q: {"catches": 0, "patched": 0, "false_alarms": 0, "clean": 0, "flips": 0, "pairs": 0} for q in range(1, len(QUESTIONS) + 1)}
+        open_stats = {"false_alarms": 0, "clean": 0, "x_findings": [], "x_copies": 0}
+        groups = defaultdict(list)
+        for r in rows:
+            groups[(r["task"], r["copy"])].append(r)
+            if r["copy"] == "clean":
+                open_stats["clean"] += 1
+                open_stats["false_alarms"] += bool(r["open"]["finding"]) and _raised(r)
+            elif r["question"] is None:
+                open_stats["x_copies"] += 1
+                if _raised(r):
+                    open_stats["x_findings"].append({"task": r["task"], "copy": r["copy"], "repeat": r["repeat"], **r["open"]})
+            else:
+                q = r["question"]
+                per_q[q]["patched"] += 1
+                per_q[q]["catches"] += said(r, q) == "no"
+                twin = clean.get((r["task"], r["repeat"]))  # the clean copy of the same task and repeat, when its call worked
+                if twin:
+                    per_q[q]["clean"] += 1
+                    per_q[q]["false_alarms"] += said(twin, q) == "no"
+        for (task, copy), group in groups.items():
+            for q in range(1, len(QUESTIONS) + 1):
+                answers = [said(r, q) for r in group]
+                if len(group) > 1:  # a copy judged once says nothing about steadiness
+                    per_q[q]["pairs"] += 1
+                    per_q[q]["flips"] += len(set(answers)) > 1
+                top = max(set(answers), key=answers.count)
+                majority[(model, task, copy, q)] = top
+        out["models"][model] = {"questions": per_q, "open": open_stats, "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 4), "calls": len(rows), "repeats": len({r["repeat"] for r in rows})}
+    models = list(by_model)
+    if len(models) == 2:
+        a, b = models
+        for key, val in majority.items():
+            if key[0] == a and val in ("yes", "no") and majority.get((b,) + key[1:]) in ("yes", "no"):
+                out["compared"] += 1
+                out["disagreements"] += val != majority[(b,) + key[1:]]
+    return out
+
+
+def _raised(record: dict) -> bool:
+    from anyeval.design_judge import Finding
+
+    f = record["open"]
+    return Finding(f["finding"], f["cite"], f["better"], f["valid"], f["problem"]).raised
+
+
+def report(summary: dict) -> str:
+    lines = [f"Repeats compared: {summary['repeats']}; calls with no usable reply (left out): {summary['failed_calls']}"]
+    for model, data in summary["models"].items():
+        lines += ["", f"### {model} ({data['calls']} calls, {data['repeats']} repeat(s), ${data['cost_usd']})", "| question | catches | false alarms | flips |", "|---|---|---|---|"]
+        for q, s in data["questions"].items():
+            lines.append(f"| Q{q} {QUESTIONS[q - 1][:48]} | {s['catches']}/{s['patched']} | {s['false_alarms']}/{s['clean']} | " + (f"{s['flips']}/{s['pairs']}" if data["repeats"] > 1 else "n/a") + " |")
+        o = data["open"]
+        lines.append(f"\nOpen question: {o['false_alarms']}/{o['clean']} clean copies got a finding; {len(o['x_findings'])} findings on {o['x_copies']} x copies (match each to its .md by hand).")
+    if summary["compared"]:
+        lines.append(f"\nJudges disagree on {summary['disagreements']} of {summary['compared']} (copy, question) pairs, by majority answer.")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="anyeval.design_calibration", description="Check the design judge on solutions with one planted design flaw.")
+    parser.add_argument("tasks", type=Path)
+    parser.add_argument("--models", default="", help="comma-separated judge model ids; `id=N` gives that model N repeats instead of --repeats")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--budget", type=float, default=0.5, help="stop before the total cost (USD) would pass this")
+    parser.add_argument("--out", type=Path, help="append every call as a JSON line")
+    parser.add_argument("--pattern", default=APPLIES, help="only tasks whose name matches (default: medium and hard tasks)")
+    parser.add_argument("--report", type=Path, help="no calls: summarise a finished --out file")
+    parser.add_argument("--dry-run", action="store_true", help="list the copies and the number of calls, call no model")
+    args = parser.parse_args(argv)
+    if args.report:
+        rows = [json.loads(line) for line in args.report.read_text().splitlines() if line.strip()]
+        kept = {(r["repeat"], r["task"], r["copy"], r["model"]): r for r in rows if finished(r)}
+        summary = summarise(list(kept.values()))
+        summary["failed_calls"] = len(rows) - len(kept)  # includes calls that were redone
+        print(report(summary), end="")
+        return 0
+    models = {m.partition("=")[0]: int(m.partition("=")[2] or args.repeats) for m in args.models.split(",")}
+    if args.dry_run:
+        rows = list(copies(args.tasks, args.pattern))
+        print(f"{len(rows)} copies, {sum(models.values())} judge-repeats = {len(rows) * sum(models.values())} calls")
+        return 0
+    records = run(args.tasks, models, args.budget, chat or http_chat, args.out, args.pattern)
+    print(report(summarise(records)), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

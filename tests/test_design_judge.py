@@ -1,0 +1,165 @@
+import json
+from pathlib import Path
+
+from anyeval.design_judge import QUESTIONS, build_case, check_cite, cost, judge_trial, main, parse_answers, prompt, score, select
+
+BASE = "def keep(x):\n    return x\n"
+NEW = BASE + "\n\ndef pick(a):\n    if a:\n        return 1\n    return 2\n"
+
+
+def write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def make(tmp_path: Path, *, task="M1-thing", code=NEW):
+    tasks, job = tmp_path / "tasks", tmp_path / "job"
+    write(tasks / task / "environment" / "repo" / "mod.py", BASE)
+    write(tasks / task / "instruction.md", "Add pick to mod.py.\n\nAlso add pytest tests for your change under `agent_tests/`, using only the public interface.\n")
+    write(job / "t__1" / "result.json", json.dumps({"task_name": task}))
+    write(job / "t__1" / "artifacts" / "app" / "mod.py", code)
+    write(job / "t__1" / "artifacts" / "app" / "tests" / "test_mod.py", "def test_x():\n    pass\n")
+    return tasks, job
+
+
+def reply(answers):
+    return json.dumps({"answers": answers})
+
+
+def all_yes(cite="mod.py:5"):
+    return [{"q": i, "answer": "yes", "cite": cite, "why": "ok"} for i in range(1, 11)]
+
+
+def fake(answers, usage=None):
+    seen = []
+
+    def chat(messages, model):
+        seen.append((messages, model))
+        return reply(answers), usage or {"prompt_tokens": 1000, "completion_tokens": 200}
+
+    chat.seen = seen
+    return chat
+
+
+def test_there_are_ten_questions():
+    assert len(QUESTIONS) == 10
+
+
+def test_the_case_shows_numbered_changed_code_and_no_tests_request(tmp_path):
+    tasks, job = make(tmp_path)
+
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+
+    assert "agent_tests" not in case.instruction and "Add pick" in case.instruction
+    shown = case.files["mod.py"]
+    assert "   6 +     if a:" in shown and "   1   def keep" in shown  # new line marked, old line not
+    assert "tests/test_mod.py" not in case.files and case.line_counts["mod.py"] == 8
+
+
+def test_removed_lines_are_listed(tmp_path):
+    tasks, job = make(tmp_path, code="def keep(x):\n    return x + 1\n")
+
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+
+    assert "-- lines the developer removed" in case.files["mod.py"] and "    return x\n" in case.files["mod.py"] + "\n"
+
+
+def test_nothing_changed_means_nothing_to_judge(tmp_path):
+    tasks, job = make(tmp_path, code=BASE)
+
+    assert build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app") is None
+
+
+def test_the_judge_is_blind_to_model_and_harness_names(tmp_path):
+    tasks, job = make(tmp_path, code=NEW + "\n# written with DeepSeek under Harbor\n")
+
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+    text = json.dumps(prompt(case)).lower()
+
+    assert "deepseek" not in text and "harbor" not in text and "[redacted]" in text
+
+
+def test_a_citation_must_name_a_shown_file_and_a_line_inside_it():
+    counts = {"mod.py": 7}
+
+    assert check_cite("mod.py:5", counts) == ""
+    assert check_cite("mod.py:3-6", counts) == ""
+    assert "outside" in check_cite("mod.py:99", counts)
+    assert "not shown" in check_cite("other.py:1", counts)
+    assert check_cite("mod.py:5", {"pkg/mod.py": 7}) == ""  # a bare name that fits one file
+    assert "not shown" in check_cite("mod.py:5", {"a/mod.py": 7, "b/mod.py": 7})  # ...but not two
+    assert "not path:line" in check_cite("somewhere", counts)
+
+
+def test_answers_with_a_bad_citation_are_invalid_and_not_scored():
+    answers = all_yes()
+    answers[0]["cite"] = "mod.py:99"
+    answers[1]["answer"] = "no"
+    answers[2]["answer"] = "not-applicable"
+    answers[2]["cite"] = ""
+
+    parsed = parse_answers("noise " + reply(answers), {"mod.py": 7})
+
+    assert [a.valid for a in parsed][:3] == [False, True, True]
+    assert score(parsed) == round(7 / 8, 3)  # 8 valid yes/no answers: 7 yes, 1 no
+
+
+def test_a_reply_that_is_not_json_gives_ten_invalid_answers_and_no_score():
+    parsed = parse_answers("I cannot do that", {"mod.py": 7})
+
+    assert len(parsed) == 10 and not any(a.valid for a in parsed) and score(parsed) is None
+
+
+def test_cost_counts_cached_tokens_at_the_cheaper_rate():
+    price = {"input": 1.0, "output": 2.0, "cache_read": 0.1}
+
+    inp, out, cached, usd = cost({"prompt_tokens": 1000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 400}}, price)
+
+    assert (inp, out, cached) == (1000, 500, 400) and usd == round((600 * 1.0 + 400 * 0.1 + 500 * 2.0) / 1e6, 6)
+
+
+def test_a_trial_is_judged_scored_and_costed(tmp_path):
+    tasks, job = make(tmp_path)
+    chat = fake(all_yes())
+
+    j = judge_trial(job / "t__1", tasks, chat)
+
+    assert j.score == 1.0 and j.invalid == 0 and j.input_tokens == 1000 and j.cost_usd > 0
+    assert chat.seen[0][1] == "z-ai/glm-5.3-flash"
+
+
+def test_only_medium_and_hard_tasks_are_selected(tmp_path):
+    tasks, job = make(tmp_path, task="E1-easy")
+
+    assert select(job, r"^[MH]\d|^T1", None) == []
+    tasks2, job2 = make(tmp_path / "b", task="T1-hanging")
+    assert len(select(job2, r"^[MH]\d|^T1", None)) == 1
+
+
+def test_the_command_prints_a_table_and_writes_the_answers(tmp_path, capsys):
+    tasks, job = make(tmp_path)
+    out = tmp_path / "out.json"
+
+    assert main([str(tasks), str(job), "--out", str(out)], chat=fake(all_yes())) == 0
+
+    assert "| t__1 | M1-thing | 1.00 |" in capsys.readouterr().out
+    assert json.loads(out.read_text())[0]["answers"][0]["cite"] == "mod.py:5"
+
+
+def test_dry_run_calls_no_model(tmp_path, capsys):
+    tasks, job = make(tmp_path)
+
+    def boom(*a, **k):
+        raise AssertionError("model called")
+
+    assert main([str(tasks), str(job), "--dry-run"], chat=boom) == 0
+    assert "## Questions" in capsys.readouterr().out
+
+
+def test_the_agent_code_is_only_read(tmp_path):
+    tasks, job = make(tmp_path, code=NEW + "\nraise SystemExit('executed')\nopen('/tmp/anyeval-judge-ran', 'w')\n")
+
+    judge_trial(job / "t__1", tasks, fake(all_yes()))
+
+    assert not Path("/tmp/anyeval-judge-ran").exists()
