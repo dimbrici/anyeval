@@ -36,12 +36,12 @@ from anyeval.quality import apply_patch, build_reference
 PATCH = re.compile(r"^(q(?P<q>\d+)|x)-.+\.patch$")
 
 
-def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None) -> Iterator[tuple[str, str, int | None, Case]]:
+def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None, patches_like: str = "") -> Iterator[tuple[str, str, int | None, Case]]:
     """(task, copy name, question number or None, case): the clean copy first, then each patched copy."""
     rx = re.compile(pattern)
     work = work or Path(tempfile.mkdtemp(prefix="calibration-"))
     for task in sorted(p for p in Path(tasks).iterdir() if (p / "quality" / "design").is_dir() and rx.search(p.name)):
-        patches = sorted(f for f in (task / "quality" / "design").glob("*.patch") if PATCH.match(f.name))
+        patches = sorted(f for f in (task / "quality" / "design").glob("*.patch") if PATCH.match(f.name) and re.search(patches_like, f.name))
         if not patches:
             continue
         clean = build_reference(task, work / task.name / "clean")
@@ -73,7 +73,7 @@ def safely(case: Case, name: str, chat: Chat, model: str) -> Judgement:
         return Judgement(name, case.task, model, note=f"call failed: {err}"[:300])
 
 
-def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6) -> list[dict]:
+def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6, patches_like: str = "") -> list[dict]:
     """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
 
     Up to `workers` calls are in flight. Before each new call the budget is checked against the average cost
@@ -81,7 +81,7 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
     """
     work = Path(tempfile.mkdtemp(prefix="calibration-"))
     try:
-        cases = list(copies(tasks, pattern, work))
+        cases = list(copies(tasks, pattern, work, patches_like))
         records: list[dict] = []
         if sink and sink.exists():  # resume: keep what an earlier run finished, redo what failed
             earlier = [json.loads(line) for line in sink.read_text().splitlines() if line.strip()]
@@ -209,6 +209,7 @@ def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
     parser.add_argument("--budget", type=float, default=0.5, help="stop before the total cost (USD) would pass this")
     parser.add_argument("--out", type=Path, help="append every call as a JSON line")
     parser.add_argument("--pattern", default=APPLIES, help="only tasks whose name matches (default: medium and hard tasks)")
+    parser.add_argument("--patches", default="", help="only patches whose file name matches, e.g. '^q(2|4)-'; clean copies of their tasks are kept")
     parser.add_argument("--report", type=Path, help="no calls: summarise a finished --out file")
     parser.add_argument("--dry-run", action="store_true", help="list the copies and the number of calls, call no model")
     args = parser.parse_args(argv)
@@ -221,10 +222,10 @@ def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
         return 0
     models = {m.partition("=")[0]: int(m.partition("=")[2] or args.repeats) for m in args.models.split(",")}
     if args.dry_run:
-        rows = list(copies(args.tasks, args.pattern))
+        rows = list(copies(args.tasks, args.pattern, patches_like=args.patches))
         print(f"{len(rows)} copies, {sum(models.values())} judge-repeats = {len(rows) * sum(models.values())} calls")
         return 0
-    records = run(args.tasks, models, args.budget, chat or http_chat, args.out, args.pattern)
+    records = run(args.tasks, models, args.budget, chat or http_chat, args.out, args.pattern, patches_like=args.patches)
     print(report(summarise(records)), end="")
     return 0
 

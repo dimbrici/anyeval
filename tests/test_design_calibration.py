@@ -156,3 +156,9 @@ def test_a_patched_copy_whose_clean_twin_failed_still_counts_as_patched(tmp_path
     q9 = summarise(run(make(tmp_path), {"m1": 1}, 1.0, chat))["models"]["m1"]["questions"][9]
 
     assert (q9["catches"], q9["patched"], q9["clean"]) == (1, 1, 0)
+
+
+def test_patches_can_be_limited_by_name_and_the_clean_copy_stays(tmp_path):
+    rows = list(copies(make(tmp_path), work=tmp_path / "w", patches_like="^q9-"))
+
+    assert [c for _, c, _, _ in rows] == ["clean", "q9-unused-name"]

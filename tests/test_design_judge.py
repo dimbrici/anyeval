@@ -163,3 +163,28 @@ def test_the_agent_code_is_only_read(tmp_path):
     judge_trial(job / "t__1", tasks, fake(all_yes()))
 
     assert not Path("/tmp/anyeval-judge-ran").exists()
+
+
+def test_the_score_counts_only_the_reliable_questions_and_the_rest_is_reported_apart(tmp_path):
+    tasks, job = make(tmp_path)
+    answers = all_yes()
+    answers[1]["answer"] = "no"  # question 2 is not among the reliable ones
+    answers[0]["answer"] = "no"  # question 1 is
+
+    j = judge_trial(job / "t__1", tasks, fake(answers))
+
+    assert j.score == 0.8 and j.score_other == 0.8  # one no among five answers each
+
+
+def test_neighbouring_unchanged_files_are_shown_as_context_but_not_citable(tmp_path):
+    tasks, job = make(tmp_path)
+    write(tasks / "M1-thing" / "environment" / "repo" / "util.py", "def helper():\n    return 1\n")
+    write(job / "t__1" / "artifacts" / "app" / "util.py", "def helper():\n    return 1\n")
+    write(tasks / "M1-thing" / "environment" / "repo" / "other" / "far.py", "x = 1\n")
+    write(job / "t__1" / "artifacts" / "app" / "other" / "far.py", "x = 1\n")
+
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+    text = prompt(case)[1]["content"]
+
+    assert list(case.context) == ["util.py"] and "def helper" in text and "do not cite" in text
+    assert "util.py" not in case.line_counts and "far.py" not in text
