@@ -46,6 +46,21 @@ def test_there_are_ten_questions():
     assert len(QUESTIONS) == 10
 
 
+def test_the_shared_state_question_is_not_asked_and_the_other_numbers_stay(tmp_path):
+    tasks, job = make(tmp_path)
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+
+    asked = prompt(case)[-1]["content"]
+    answers = parse_answers(reply(all_yes()), case.line_counts)
+
+    assert "\n7. Does the change fix the cause" in asked and "\n6. " not in asked and "\n10. " in asked
+    assert [a.q for a in answers] == [1, 2, 3, 4, 5, 7, 8, 9, 10]
+
+
+def test_question_two_names_the_standard_library_and_the_same_file():
+    assert "standard library" in QUESTIONS[1] and "same file" in QUESTIONS[1]
+
+
 def test_the_case_shows_numbered_changed_code_and_no_tests_request(tmp_path):
     tasks, job = make(tmp_path)
 
@@ -102,13 +117,13 @@ def test_answers_with_a_bad_citation_are_invalid_and_not_scored():
     parsed = parse_answers("noise " + reply(answers), {"mod.py": 7})
 
     assert [a.valid for a in parsed][:3] == [False, True, True]
-    assert score(parsed) == round(7 / 8, 3)  # 8 valid yes/no answers: 7 yes, 1 no
+    assert score(parsed) == round(6 / 7, 3)  # 7 valid yes/no answers (nine are asked): 6 yes, 1 no
 
 
-def test_a_reply_that_is_not_json_gives_ten_invalid_answers_and_no_score():
+def test_a_reply_that_is_not_json_gives_nine_invalid_answers_and_no_score():
     parsed = parse_answers("I cannot do that", {"mod.py": 7})
 
-    assert len(parsed) == 10 and not any(a.valid for a in parsed) and score(parsed) is None
+    assert len(parsed) == 9 and not any(a.valid for a in parsed) and score(parsed) is None
 
 
 def test_cost_counts_cached_tokens_at_the_cheaper_rate():
@@ -173,7 +188,7 @@ def test_the_score_counts_only_the_reliable_questions_and_the_rest_is_reported_a
 
     j = judge_trial(job / "t__1", tasks, fake(answers))
 
-    assert j.score == 0.8 and j.score_other == 0.8  # one no among five answers each
+    assert j.score == 0.8 and j.score_other == 0.75  # one no among five reliable answers, one among the four others (question 6 is not asked)
 
 
 def test_neighbouring_unchanged_files_are_shown_as_context_but_not_citable(tmp_path):

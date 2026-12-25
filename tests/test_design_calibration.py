@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from anyeval.design_calibration import copies, main, report, run, summarise
+from anyeval.design_calibration import copies, main, on_target, planted, report, run, summarise
 from anyeval.design_judge import Finding, parse_open
 from test_design_judge import write
 
@@ -89,7 +89,7 @@ def test_two_judges_that_differ_are_counted(tmp_path):
 
     summary = summarise(run(make(tmp_path), {"a": 1, "b": 1}, 1.0, chat))
 
-    assert summary["disagreements"] == summary["compared"] == 30
+    assert summary["disagreements"] == summary["compared"] == 27
 
 
 def test_the_budget_stops_the_calls_and_only_whole_repeats_are_compared(tmp_path):
@@ -162,3 +162,46 @@ def test_patches_can_be_limited_by_name_and_the_clean_copy_stays(tmp_path):
     rows = list(copies(make(tmp_path), work=tmp_path / "w", patches_like="^q9-"))
 
     assert [c for _, c, _, _ in rows] == ["clean", "q9-unused-name"]
+
+
+def test_planted_lines_are_the_lines_the_patch_changed_in_the_patched_copy(tmp_path):
+    lines = planted(make(tmp_path), work=tmp_path / "w")
+
+    assert lines[("M1-thing", "q9-unused-name")] == {"mod.py": {6}}  # `unused = 1` is line 6 of the patched file
+
+
+def test_a_no_counts_as_the_right_catch_only_when_it_points_at_the_planted_lines():
+    where = {"mod.py": {6}}
+
+    assert on_target({"cite": "mod.py:6", "why": ""}, where)
+    assert on_target({"cite": "mod.py:8", "why": ""}, where)  # two lines of slack
+    assert on_target({"cite": "mod.py:1-7", "why": ""}, where)
+    assert on_target({"cite": "`./mod.py:6`", "why": ""}, where)
+    assert not on_target({"cite": "mod.py:1", "why": ""}, where)
+    assert not on_target({"cite": "other.py:6", "why": ""}, where)
+    assert on_target({"cite": "mod.py:1", "why": "dead code at mod.py:6"}, where)  # the reason names the line
+
+
+def test_summary_counts_catches_under_the_old_rule_and_the_right_place_rule(tmp_path):
+    tasks = make(tmp_path)
+    where = planted(tasks, work=tmp_path / "w")
+
+    def judge(cite):
+        def chat(messages, model):
+            answers = [{"q": q, "answer": "no" if q == 9 else "yes", "cite": cite, "why": "w"} for q in range(1, 11)]
+            return json.dumps({"answers": answers}), {"prompt_tokens": 1, "completion_tokens": 1}
+
+        return chat
+
+    near = summarise(run(tasks, {"m": 2}, 1.0, judge("mod.py:6")), where)["models"]["m"]["questions"][9]
+    far = summarise(run(tasks, {"m": 2}, 1.0, judge("mod.py:1")), where)["models"]["m"]["questions"][9]
+
+    assert (near["catches"], near["right"], near["patched"]) == (2, 2, 2)
+    assert (far["catches"], far["right"]) == (2, 0)
+    assert "right place" in report(summarise(run(tasks, {"m": 1}, 1.0, judge("mod.py:6")), where))
+
+
+def test_the_report_has_no_row_for_the_dropped_question(tmp_path):
+    text = report(summarise(run(make(tmp_path), {"m1": 1}, 1.0, judge_that_flags())))
+
+    assert "| Q6 " not in text and "| Q7 " in text

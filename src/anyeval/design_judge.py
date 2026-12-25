@@ -1,4 +1,4 @@
-"""A model reads an agent's solution and answers ten design questions, citing the code.
+"""A model reads an agent's solution and answers design questions, citing the code (numbered 1 to 10; number 6 is no longer asked).
 
     python -m anyeval.design_judge TASKS JOB [--model ID] [--trials a,b] [--out FILE] [--dry-run]
 
@@ -37,7 +37,7 @@ from anyeval.quality import find_task
 
 QUESTIONS: tuple[str, ...] = (
     "Does each decision live in one place, with no new copy of existing logic?",
-    "Does the code follow the conventions of the neighbouring files shown, and reuse helpers that already exist there instead of writing its own?",
+    "Does the code follow the conventions of the code around it, and reuse what already exists (helpers in the neighbouring files shown, helpers in the same file, or the standard library) instead of writing its own?",
     "Is every new layer, option or interface needed by something today?",
     "Does every new function do one job: none both returns a value and changes state, and none does a second unrelated thing?",
     "Is input checked where it enters, with business logic kept separate from I/O?",
@@ -47,6 +47,8 @@ QUESTIONS: tuple[str, ...] = (
     "Is the change as small as the task needs, with no dead code left?",
     "Is every new name accurate: does each function, variable or class name say what it does or holds, with none that suggests something else?",
 )
+DROPPED = (6,)  # not asked: the calibration could not tell it from a clean copy; the other numbers stay as they were
+ASKED = tuple(q for q in range(1, len(QUESTIONS) + 1) if q not in DROPPED)
 RELIABLE = (1, 3, 5, 8, 9)  # the questions the calibration showed are caught and steady; the score counts only these
 CONTEXT_LINES = 400  # at most this many lines of unchanged neighbouring files are shown, 120 from any one file
 ANSWERS = ("yes", "no", "not-applicable")
@@ -196,7 +198,7 @@ def build_case(task: Path, app: Path) -> Case | None:
 
 def prompt(case: Case) -> list[dict]:
     code = "\n\n".join(f"### {path}\n{text}" for path, text in case.files.items())
-    questions = "\n".join(f"{i}. {q}" for i, q in enumerate(QUESTIONS, 1))
+    questions = "\n".join(f"{i}. {QUESTIONS[i - 1]}" for i in ASKED)
     near = "".join(f"### {path}\n{text}\n\n" for path, text in case.context.items())
     context = f"## Neighbouring files, unchanged (context for question 2 only; do not cite them)\n{near}" if near else ""
     user = f"{context}## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}\n\n## Open question\n{OPEN_QUESTION}"
@@ -234,7 +236,7 @@ def parse_answers(text: str, counts: dict[str, int]) -> list[Answer]:
         if isinstance(item, dict) and isinstance(item.get("q"), int):
             by_q[item["q"]] = item
     out = []
-    for q in range(1, len(QUESTIONS) + 1):
+    for q in ASKED:
         item = by_q.get(q)
         if item is None:
             out.append(Answer(q, "", valid=False, problem="no answer"))
@@ -323,7 +325,7 @@ def judge_case(case: Case, trial: str, chat: Chat, model: str, price: dict, j: J
     j.answers = parse_answers(text, case.line_counts)
     j.open = parse_open(text, case.line_counts)
     j.score = score(j.answers, RELIABLE)
-    j.score_other = score(j.answers, [q for q in range(1, len(QUESTIONS) + 1) if q not in RELIABLE])
+    j.score_other = score(j.answers, [q for q in ASKED if q not in RELIABLE])
     j.invalid = sum(not a.valid for a in j.answers)
     j.input_tokens, j.output_tokens, j.cached_tokens, j.cost_usd = cost(usage, price)
     return j

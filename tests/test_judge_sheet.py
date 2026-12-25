@@ -46,7 +46,7 @@ def test_compare_reports_agreement_per_question_and_the_differences(tmp_path):
 
     out = run_compare(sheet)
 
-    assert "overall  |     9 | 10 | 90%" in out
+    assert "overall  |     8 |  9 | 89%" in out  # question 6 is not asked, so nine are compared
     assert "01 Q10: you no, judge yes" in out
 
 
