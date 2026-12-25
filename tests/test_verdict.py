@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from anyeval.verdict import judge_trial
+from anyeval.verdict import judge_trial, parse_agent_end
 
 FIXTURES = Path(__file__).parent / "fixtures" / "verdict"
 
@@ -132,3 +132,10 @@ def test_missing_result_json_is_a_broken_record(variant):
     (trial / "result.json").unlink()
     with pytest.raises(FileNotFoundError, match="result.json"):
         judge_trial(trial)
+
+
+def test_in_a_scripted_trial_only_the_last_turn_says_how_the_agent_stopped():
+    marker = '{"type":"anyeval_turn","session":1,"turn":%d}\n'
+    settled = '{"type":"agent_settled"}\n'
+    assert parse_agent_end(marker % 1 + settled + marker % 2 + settled).settled
+    assert not parse_agent_end(marker % 1 + settled + marker % 2).settled  # turn 2 was killed

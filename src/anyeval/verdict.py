@@ -22,6 +22,9 @@ VERDICTS: tuple[Verdict, ...] = ("pass", "fail", "not-run", "not-graded")
 PI_LOG = Path("agent") / "pi.txt"
 """Where Harbor's pi agent writes pi's JSON event stream."""
 
+TURN_MARKER = "anyeval_turn"
+"""Event type of the line a scripted trial writes before each turn's events."""
+
 
 @dataclass(frozen=True)
 class AgentEnd:
@@ -102,7 +105,7 @@ _ERROR_STOPS = {"error", "aborted"}
 
 
 def parse_agent_end(pi_text: str) -> AgentEnd:
-    events = [event for line in pi_text.splitlines() for event in _parse_line(line)]
+    events = _last_turn([event for line in pi_text.splitlines() for event in _parse_line(line)])
     settled = _last(events, lambda e: e.get("type") == "agent_settled")
     if settled is None:
         return AgentEnd(False, None, "no agent_settled event: killed, timed out or never started")
@@ -112,6 +115,12 @@ def parse_agent_end(pi_text: str) -> AgentEnd:
     if stop_reason in _ERROR_STOPS:
         return AgentEnd(False, stop_reason, f"agent ended on an error: {_retry_error(events)}")
     return AgentEnd(True, stop_reason)
+
+
+def _last_turn(events: list[dict]) -> list[dict]:
+    """The events after the last turn marker of a scripted trial; all of them without markers."""
+    starts = [i for i, event in enumerate(events) if event.get("type") == TURN_MARKER]
+    return events[starts[-1] + 1 :] if starts else events
 
 
 def _last_stop_reason(events: list[dict]) -> str | None:
