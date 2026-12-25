@@ -5,6 +5,7 @@ Tooling for evaluating coding-agent harnesses.
 - [eval-trace](eval-trace/README.md): per-step timing and cost of an eval trial, loaded into a local MLflow.
 - [quality](#quality-scores): edge tests and planted faults, scored on a finished trial's saved `/app`. Never changes a reward.
 - [complexity](#complexity-scores): how much code a trial added and how tangled it is, next to the reference solution's numbers.
+- [scripted trials](#scripted-multi-turn-and-multi-session-trials): several turns and several pi sessions in one trial, for long-context and memory harnesses.
 
 ## Quality scores
 
@@ -24,3 +25,58 @@ python -m anyeval.complexity path/to/tasks path/to/harbor/job [--json]
 ```
 
 Per trial: lines added plus removed, files changed, new functions, the highest and total cyclomatic complexity of new or changed functions, and lines copied inside the new code. Each is shown as `agent / reference (ratio)`. Tasks whose reference changes no Python code show `n/a`. The code is only parsed, never run, so it is safe on the host. There is no pass mark.
+
+## Scripted multi-turn and multi-session trials
+
+By default `anyeval.agents.pi:TracedPi` sends the task's instruction to pi once. A script replaces that with several turns, over one or more sessions, so a harness can be tested on a long conversation or on what it remembers from an earlier session.
+
+`job.yaml`, two arms with the same script:
+
+```yaml
+jobs_dir: jobs
+n_concurrent_trials: 1
+agent_timeout_multiplier: 3.0   # one timeout covers every turn
+agents:
+  - import_path: anyeval.agents.pi:TracedPi
+    model_name: provider/model-name
+    kwargs:
+      version: "1.8.0"
+      sessions_file: /opt/sessions.json
+      pi_settings: {compaction: {reserveTokens: 16384}}
+  - import_path: anyeval.agents.pi:TracedPi
+    model_name: provider/model-name
+    kwargs:
+      version: "1.8.0"
+      sessions_file: /opt/sessions.json
+      extensions: /opt/memory-extension/index.ts
+tasks:
+  - path: path/to/task
+```
+
+`sessions.json`, copied into the task's image at `/opt/sessions.json`:
+
+```json
+{"sessions": [
+  ["Project rule: indent with tabs.", "Correction: the tests run with `make test`, not pytest."],
+  ["{instruction}"]
+]}
+```
+
+| Option | Meaning |
+|---|---|
+| `sessions` | The script inline: a list of sessions, each a list of prompts. |
+| `sessions_file` | A `.json` or YAML file in the container with `{"sessions": [...]}`. Set this or `sessions`, not both. |
+| `pi_settings` | Written as pi's global `settings.json` before pi starts, replacing one already in the image. Works with or without a script. |
+
+How a script runs:
+
+- `{instruction}` in a prompt stands for the task's own instruction. Without it, pi never sees that instruction.
+- Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not.
+- `agent/pi.txt` holds every turn, each after an `anyeval_turn` line. `anyeval.verdict` judges how the last turn ended.
+- The script stops at the first turn that crashes, times out or ends on a model provider error.
+- Token and cost figures in `result.json` cover all sessions. No `agent/trajectory.json` is written.
+- `max_turns` counts per turn, not per trial, and a turn that reaches it ends the script.
+
+The agent under test can read a `sessions_file` in its container, later prompts included. Use `sessions` in `job.yaml` when it must not.
+
+`anyeval.compare` takes cost from pi-meter's run totals, which as of pi-meter v0.5.0 leave out pi's compaction summary calls. `result.json`'s cost includes them.
