@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from anyeval.complexity import Measure, cyclomatic, main, measure, parse, score_job
+from anyeval.complexity import Measure, cyclomatic, main, measure, nesting, parse, score_job
 
 BASE = "def keep(x):\n    return x\n"
 
@@ -31,6 +31,41 @@ def test_cyclomatic_counts_each_decision_point():
 
 def test_a_nested_function_is_counted_on_its_own():
     assert cc("def f(a):\n    def g(b):\n        if b:\n            return 1\n    return g\n") == 1
+
+
+def depth(src: str) -> int:
+    return nesting(parse(src).body[0])
+
+
+def test_nesting_is_the_deepest_chain_of_blocks_inside_a_function():
+    assert depth("def f():\n    return 1\n") == 0
+    assert depth("def f(a):\n    if a:\n        return 1\n") == 1
+    assert depth("def f(xs):\n    for x in xs:\n        if x:\n            while x:\n                x -= 1\n") == 3
+    assert depth("def f(a):\n    if a:\n        pass\n    if a:\n        pass\n") == 1  # side by side is not nested
+    assert depth("def f():\n    with a:\n        try:\n            pass\n        except E:\n            if b:\n                pass\n") == 3
+    assert depth("async def f(xs):\n    async for x in xs:\n        async with x:\n            pass\n") == 2
+
+
+def test_elif_is_flat_but_an_if_inside_else_is_nested():
+    assert depth("def f(a):\n    if a:\n        pass\n    elif b:\n        pass\n    elif c:\n        pass\n    else:\n        pass\n") == 1
+    assert depth("def f(a):\n    if a:\n        pass\n    else:\n        if b:\n            pass\n") == 2
+
+
+def test_match_is_one_level_and_its_cases_are_not_another():
+    assert depth("def f(a):\n    match a:\n        case 1:\n            pass\n") == 1
+    assert depth("def f(a):\n    match a:\n        case 1:\n            if a:\n                pass\n") == 2
+
+
+def test_comprehensions_and_nested_functions_do_not_add_depth():
+    assert depth("def f(xs):\n    return [y for x in xs for y in x if y]\n") == 0
+    assert depth("def f(a):\n    if a:\n        def g(b):\n            if b:\n                if a:\n                    pass\n    return g\n") == 1  # g is measured on its own
+
+
+def test_max_nest_is_the_deepest_new_or_changed_function(tmp_path):
+    base = tree_of(tmp_path / "base", mod_py=BASE)
+    new = tree_of(tmp_path / "new", mod_py=BASE + "\n\ndef deep(a):\n    for x in a:\n        if x:\n            return x\n\n\ndef flat(a):\n    return a\n")
+
+    assert measure(base, new).max_nest == 2
 
 
 def test_no_change_measures_zero(tmp_path):

@@ -11,6 +11,7 @@ Only Python files outside `tests/`, `agent_tests/` and `quality/` count. Reporte
     new         functions that did not exist in the starting repo
     max_cc      the highest cyclomatic complexity among new or changed functions
     total_cc    the sum of cyclomatic complexity over new or changed functions
+    max_nest    the deepest nesting among new or changed functions
     dup         lines of code copied inside the new or changed code (functions and blocks)
 
 and the ratio agent / reference. A task whose reference changes no Python code (review and
@@ -26,6 +27,15 @@ only, not similarity).
 Cyclomatic complexity of a function is 1 plus its decision points: `if`, `elif`, conditional
 expression, `for`, `while`, each `except`, each `and`/`or` operand beyond the first, each `case`,
 each loop and `if` inside a comprehension. A nested function is counted on its own.
+
+Nesting of a function is how many blocks sit inside each other on its deepest path: the body of an
+`if`, `for`, `while`, `try`, `with` or `match` (also the `async` forms) is one level deeper than the
+statement itself, so a function with no block has nesting 0, one `if` gives 1, and a `for` holding an
+`if` holding a `while` gives 3. Blocks side by side do not add up. An `elif` is flat (it continues its
+`if`), but an `if` written inside an `else:` is one level deeper, which is how the code reads. The
+branches of a `try` (`except`, `else`, `finally`) are at the same level as its body, and the cases
+of a `match` are not a level of their own. Comprehensions and lambdas add nothing, and a nested function
+or class is measured on its own, as for cyclomatic complexity.
 """
 
 from __future__ import annotations
@@ -45,7 +55,8 @@ from anyeval.quality import build_reference, find_task
 
 SKIP_DIRS = {"tests", "agent_tests", "quality", "_edge", ".git", "__pycache__", ".pytest_cache", "state"}
 MIN_BLOCK_LINES = 5
-METRICS = ("lines", "files", "new", "max_cc", "total_cc", "dup")
+METRICS = ("lines", "files", "new", "max_cc", "total_cc", "max_nest", "dup")
+BLOCKS = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith, ast.Match) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
 
 
 @dataclass(frozen=True)
@@ -55,6 +66,7 @@ class Measure:
     new: int = 0
     max_cc: int = 0
     total_cc: int = 0
+    max_nest: int = 0
     dup: int = 0
 
     @property
@@ -66,6 +78,7 @@ class Measure:
 class FuncInfo:
     name: str  # qualified, e.g. "Resolver.resolve"
     cc: int
+    nest: int
     lines: int
     fingerprint: str  # same shape, names and values blanked: a renamed copy matches
     raw: str  # exact body: a different value here means the function changed
@@ -105,6 +118,22 @@ def cyclomatic(func: ast.AST) -> int:
             total += 1 + len(node.ifs)
         stack.extend(ast.iter_child_nodes(node))
     return total
+
+
+def nesting(func: ast.AST) -> int:
+    """How many blocks sit inside each other on the deepest path of one function, not counting nested functions."""
+
+    def deepest(node: ast.AST, level: int, parent: ast.AST | None) -> int:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) and node is not func:
+            return level
+        flat_elif = isinstance(node, ast.If) and isinstance(parent, ast.If) and parent.orelse == [node] and node.col_offset == parent.col_offset
+        inside = level + 1 if isinstance(node, BLOCKS) and not flat_elif else level
+        best = inside if isinstance(node, BLOCKS) else level
+        for child in ast.iter_child_nodes(node):
+            best = max(best, deepest(child, inside, node))
+        return best
+
+    return deepest(func, 0, None)
 
 
 class _Normalise(ast.NodeTransformer):
@@ -155,7 +184,7 @@ def func_infos(tree: ast.AST) -> dict[str, FuncInfo]:
     out = {}
     for name, node in functions(tree):
         size = (node.end_lineno or node.lineno) - node.lineno + 1
-        out[name] = FuncInfo(name, cyclomatic(node), size, shape(node), ast.dump(node))
+        out[name] = FuncInfo(name, cyclomatic(node), nesting(node), size, shape(node), ast.dump(node))
     return out
 
 
@@ -202,7 +231,7 @@ def measure(base: Path, tree: Path) -> Measure:
             elif old_funcs[name].raw != info.raw:
                 infos.append(info)
         block_shapes.extend(blocks(new_tree))
-    return Measure(lines, files, new, max((i.cc for i in infos), default=0), sum(i.cc for i in infos), duplicated_lines(infos, block_shapes))
+    return Measure(lines, files, new, max((i.cc for i in infos), default=0), sum(i.cc for i in infos), max((i.nest for i in infos), default=0), duplicated_lines(infos, block_shapes))
 
 
 def duplicated_lines(infos: Sequence[FuncInfo], block_shapes: Sequence[tuple[str, int]]) -> int:
