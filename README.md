@@ -66,7 +66,18 @@ tasks:
 |---|---|
 | `sessions` | The script inline: a list of sessions, each a list of prompts. |
 | `sessions_file` | A `.json` or YAML file in the container with `{"sessions": [...]}`. Set this or `sessions`, not both. |
-| `pi_settings` | Written as pi's global `settings.json` before pi starts, replacing one already in the image. Works with or without a script. |
+| `pi_settings` | Merged into pi's global `settings.json` before pi starts. Works with or without a script. [How it merges](#how-pi_settings-merges). |
+
+### How `pi_settings` merges
+
+The image's `settings.json` loads its packages, such as pi-meter and the model provider, so an arm adds to it:
+
+- Objects merge key by key. `{compaction: {reserveTokens: 4000}}` changes that one value.
+- `packages`, `extensions`, `skills`, `prompts` and `themes` are joined: the image's entries, then the arm's new ones.
+- An arm's entry for a package the image already lists takes its place, so `npm:name@newer` changes the version. `npm:` and `git:` sources are matched without the version or ref; anything else must be written as the image writes it.
+- Every other value, including other lists, is replaced by the arm's.
+
+A `settings.json` in the image that is not a JSON object stops the trial.
 
 How a script runs:
 

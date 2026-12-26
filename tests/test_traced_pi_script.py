@@ -28,6 +28,7 @@ class Container:
         self.runs: list[tuple[str, str, str]] = []
         self.fail: set[str] = set()
         self.files: dict[str, str] = {}
+        self.settings: dict[str, str] = {}  # settings.json files already in the container
         self.end_of_turn: dict[str, str] = {}  # instruction -> what the turn check finds
 
 
@@ -45,6 +46,9 @@ def container(monkeypatch):
             raise RuntimeError(f"failed: {command}")
         if command.startswith("grep "):
             return Result(box.end_of_turn.get(box.runs[-1][0], SETTLED))
+        for path, text in box.settings.items():
+            if command == f'[ ! -f "{path}" ] || cat "{path}"':
+                return Result(text)
         for path, text in box.files.items():
             if command == f"cat {path}":
                 return Result(text)
@@ -156,19 +160,84 @@ def test_without_a_script_pi_runs_once_with_no_session_flag_and_no_extra_command
     assert [c.split()[0] for c in container.log] == ["mkdir", "<pi", "pi-meter"]
 
 
+HOME_FILE = "$HOME/.pi/agent/settings.json"
+ISOLATED_FILE = "/tmp/harbor-pi-agent/settings.json"
+IMAGE = {
+    "packages": ["../../../opt/pi-meter", "npm:pi-commandcode-provider@0.8.8"],
+    "compaction": {"enabled": True, "reserveTokens": 16384},
+}
+
+
+def written(container, path):
+    """What was written to the settings file at `path`."""
+    [write] = [c for c in container.log if c.startswith("mkdir") and c.endswith(f'> "{path}"')]
+    words = shlex.split(write)
+    return json.loads(words[words.index("%s") + 1])
+
+
 def test_pi_settings_reach_both_of_pi_s_global_config_folders_before_pi(tmp_path, container):
     settings = {"compaction": {"reserveTokens": 4000}, "note": "it's"}
     run(make(tmp_path, pi_settings=settings, setup_command="make setup"))
-    write = container.log[1]
-    words = shlex.split(write)
-    assert json.loads(words[words.index("%s") + 1]) == settings
-    assert write.startswith('for dir in "$HOME/.pi/agent" "/tmp/harbor-pi-agent"; do')
-    assert '> "$dir/settings.json"' in write
-    assert container.log[2:4] == ["make setup", "<pi do it>"]
+    assert written(container, HOME_FILE) == settings
+    assert written(container, ISOLATED_FILE) == settings
+    assert container.log[-3:-1] == ["make setup", "<pi do it>"]
 
 
-def test_pi_settings_that_cannot_be_written_stop_the_trial(tmp_path, container):
-    container.fail.add("settings.json")
+def test_pi_settings_are_merged_into_the_settings_already_there(tmp_path, container):
+    container.settings[HOME_FILE] = json.dumps(IMAGE)
+    run(make(tmp_path, pi_settings={"compaction": {"reserveTokens": 4000}, "theme": "dark"}))
+    assert written(container, HOME_FILE) == {
+        "packages": IMAGE["packages"],
+        "compaction": {"enabled": True, "reserveTokens": 4000},
+        "theme": "dark",
+    }
+
+
+def test_each_config_folder_keeps_its_own_settings(tmp_path, container):
+    container.settings[HOME_FILE] = json.dumps(IMAGE)
+    run(make(tmp_path, pi_settings={"theme": "dark"}))
+    assert written(container, ISOLATED_FILE) == {"theme": "dark"}
+
+
+@pytest.mark.parametrize("key", ["packages", "extensions", "skills", "prompts", "themes"])
+def test_an_arm_adds_to_pi_s_resource_lists_and_drops_nothing(tmp_path, container, key):
+    container.settings[HOME_FILE] = json.dumps({key: ["/opt/a", "/opt/b"]})
+    run(make(tmp_path, pi_settings={key: ["/opt/b", "/opt/c"]}))
+    assert written(container, HOME_FILE)[key] == ["/opt/a", "/opt/b", "/opt/c"]
+
+
+@pytest.mark.parametrize(
+    "image, arm",
+    [
+        ("npm:provider@0.8.8", "npm:provider@0.9.0"),
+        ("npm:@scope/provider@0.8.8", "npm:@scope/provider"),
+        ("npm:provider", {"source": "npm:provider", "extensions": []}),
+        ("git:github.com/me/meter@v1", "git:github.com/me/meter@v2"),
+    ],
+)
+def test_an_arm_s_entry_for_a_package_of_the_image_takes_its_place(tmp_path, container, image, arm):
+    container.settings[HOME_FILE] = json.dumps({"packages": [image, "/opt/other"]})
+    run(make(tmp_path, pi_settings={"packages": [arm]}))
+    assert written(container, HOME_FILE)["packages"] == [arm, "/opt/other"]
+
+
+def test_any_other_list_is_replaced(tmp_path, container):
+    container.settings[HOME_FILE] = json.dumps({"npmCommand": ["mise", "exec", "--", "npm"]})
+    run(make(tmp_path, pi_settings={"npmCommand": ["pnpm"]}))
+    assert written(container, HOME_FILE)["npmCommand"] == ["pnpm"]
+
+
+@pytest.mark.parametrize("text", ["{not json", '["a list"]'])
+def test_settings_in_the_image_that_cannot_be_merged_stop_the_trial(tmp_path, container, text):
+    container.settings[HOME_FILE] = text
+    with pytest.raises(ValueError, match="settings.json"):
+        run(make(tmp_path, pi_settings={"a": 1}))
+    assert container.runs == []
+
+
+@pytest.mark.parametrize("command", ["cat ", "printf"])
+def test_pi_settings_that_cannot_be_read_or_written_stop_the_trial(tmp_path, container, command):
+    container.fail.add(command)
     with pytest.raises(RuntimeError):
         run(make(tmp_path, pi_settings={"a": 1}))
     assert container.runs == []
