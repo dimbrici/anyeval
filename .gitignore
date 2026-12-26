@@ -2,3 +2,7 @@ __pycache__/
 *.egg-info/
 .venv/
 .pytest_cache/
+jobs/
+mlflow.db
+mlartifacts/
+mlruns/

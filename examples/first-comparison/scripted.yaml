@@ -1,0 +1,21 @@
+# Arm B: the same task and model, told a rule first and asked in a second session, with
+# compaction set low. Run from the root of the anyeval checkout.
+job_name: scripted
+jobs_dir: jobs/first-comparison
+n_concurrent_trials: 1
+environment:
+  type: docker
+  extra_docker_compose: [eval/proxy/compose.yaml]
+  env: {COMMANDCODE_API_KEY: dummy-not-a-real-key}
+agents:
+  - import_path: anyeval.agents.pi:TracedPi
+    model_name: commandcode/deepseek/deepseek-v4.1-flash
+    kwargs:
+      version: "1.8.0"
+      skip_install: true
+      pi_settings: {compaction: {reserveTokens: 16384}}
+      sessions:
+        - ["Write a short NOTES.md in /app saying that Python files here use 4 spaces."]
+        - ["{instruction}"]
+tasks:
+  - path: examples/first-comparison/fizzbuzz

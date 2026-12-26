@@ -1,0 +1,22 @@
+# The key proxy as a sidecar of a trial. Add it to a job with
+#   environment: {extra_docker_compose: [<absolute path of this file>]}
+# and set, in the shell that runs anyeval:
+#   ANYEVAL_DIR       your anyeval checkout (compose cannot use paths relative to this file)
+#   ANYEVAL_KEY_FILE  a file holding the real key, mode 600
+#   ANYEVAL_UPSTREAM  where requests go, such as https://api.commandcode.ai/provider
+services:
+  llmproxy:
+    image: node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+    command: ["node", "/srv/proxy.mjs"]
+    environment:
+      UPSTREAM_BASE: ${ANYEVAL_UPSTREAM:?set ANYEVAL_UPSTREAM}
+      KEY_HEADER: ${ANYEVAL_KEY_HEADER:-authorization}
+    volumes:
+      - ${ANYEVAL_DIR:?set ANYEVAL_DIR}/eval/proxy/proxy.mjs:/srv/proxy.mjs:ro
+      - ${ANYEVAL_KEY_FILE:?set ANYEVAL_KEY_FILE}:/run/llm-key:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 1s
+      retries: 30
