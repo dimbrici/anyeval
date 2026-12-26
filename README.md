@@ -87,7 +87,7 @@ A `settings.json` in the image that is not a JSON object stops the trial.
 How a script runs:
 
 - `{instruction}` in a prompt stands for the task's own instruction. Without it, pi never sees that instruction.
-- Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not. Earlier sessions' transcripts, turn logs, `pi.txt`, and spans are moved out of the container's mounted log folder while later sessions run, then restored when the script finishes so later sessions cannot read earlier transcripts off disk.
+- Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not. Earlier sessions' transcripts, turn logs, `pi.txt`, and spans are stashed outside the container while later sessions run, then restored when the script finishes so later sessions cannot read earlier transcripts off disk.
 - `agent/pi.txt` holds every turn, each after an `anyeval_turn` line, and `agent/pi-s<N>-t<M>.txt` holds one turn. `anyeval.verdict` judges how the last turn ended.
 - The script stops at the first turn that crashes, times out or ends on a model provider error.
 - Token and cost figures in `result.json` cover all sessions. No `agent/trajectory.json` is written.

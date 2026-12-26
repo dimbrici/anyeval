@@ -206,35 +206,64 @@ class TracedPi(Pi):
         script = await self._load_script(environment)
         between = self.options.between_sessions or []
         _check_between_sessions(between, len(script))
+        if len(script) == 1:
+            await self._run_session_turns(1, script[0], instruction, environment, context)
+            return
+        stashed: list[int] = []
+        failed = False
         with tempfile.TemporaryDirectory(prefix="anyeval-sessions-") as stash_root:
             stash_dir = Path(stash_root)
             try:
                 for session, turns in enumerate(script, start=1):
-                    redirect = ">"
-                    path = self.environment_logs_dir / SESSIONS_DIRNAME / f"session-{session}.jsonl"
-                    for turn, prompt in enumerate(turns, start=1):
-                        marker = json.dumps({"type": TURN_MARKER, "session": session, "turn": turn})
-                        log_path = shlex.quote(str(self.environment_logs_dir / self._OUTPUT_FILENAME))
-                        await self.exec_as_agent(
-                            environment, f"printf '%s\\n' {shlex.quote(marker)} {redirect} {log_path}"
-                        )
-                        redirect = ">>"
-                        prompt = prompt.replace(INSTRUCTION_PLACEHOLDER, instruction)
-                        output = f"pi-s{session}-t{turn}.txt"
-                        await self._run_turn(prompt, output, path, environment, context)
-                        if not await self._ended_normally(environment, self.environment_logs_dir / output):
-                            log.warning(
-                                "anyeval: session %d turn %d did not end normally, stopping the script",
-                                session,
-                                turn,
-                            )
-                            return
+                    ok = await self._run_session_turns(session, turns, instruction, environment, context)
+                    if not ok:
+                        return
                     if session < len(script):
                         await self._stash_session(environment, stash_dir, session)
+                        stashed.append(session)
                         if session - 1 < len(between) and between[session - 1].strip():
                             await self.exec_as_agent(environment, between[session - 1])
+            except BaseException:
+                failed = True
+                raise
             finally:
-                await self._restore_sessions(environment, stash_dir)
+                if stashed:
+                    try:
+                        await self._restore_sessions(environment, stash_dir, stashed)
+                    except Exception as restore_error:
+                        if not self._is_logs_mounted(environment):
+                            _restore_local_snapshots(self.logs_dir, stash_dir, stashed, self._OUTPUT_FILENAME)
+                        if failed:
+                            log.warning(
+                                "anyeval: failed to restore stashed session logs after error: %s",
+                                restore_error,
+                            )
+                        else:
+                            raise
+
+    async def _run_session_turns(
+        self, session: int, turns: list[str], instruction: str, environment, context
+    ) -> bool:
+        redirect = ">"
+        path = self.environment_logs_dir / SESSIONS_DIRNAME / f"session-{session}.jsonl"
+        for turn, prompt in enumerate(turns, start=1):
+            marker = json.dumps({"type": TURN_MARKER, "session": session, "turn": turn})
+            log_path = shlex.quote(str(self.environment_logs_dir / self._OUTPUT_FILENAME))
+            await self.exec_as_agent(
+                environment, f"printf '%s\\n' {shlex.quote(marker)} {redirect} {log_path}"
+            )
+            redirect = ">>"
+            prompt = prompt.replace(INSTRUCTION_PLACEHOLDER, instruction)
+            output = f"pi-s{session}-t{turn}.txt"
+            await self._run_turn(prompt, output, path, environment, context)
+            if not await self._ended_normally(environment, self.environment_logs_dir / output):
+                log.warning(
+                    "anyeval: session %d turn %d did not end normally, stopping the script",
+                    session,
+                    turn,
+                )
+                return False
+        return True
 
     async def _run_turn(self, prompt: str, output: str, session: PurePosixPath, environment, context) -> None:
         """One Harbor pi run on `session`, its output appended to pi.txt even when it fails."""
@@ -289,119 +318,245 @@ class TracedPi(Pi):
         return environment is None or bool(environment.is_path_mounted(self.environment_logs_dir, self.logs_dir))
 
     async def _stash_session(self, environment, stash_dir: Path, session: int) -> None:
-        if self._is_logs_mounted(environment):
-            _stash_session_logs(self.logs_dir, stash_dir, session, self._OUTPUT_FILENAME)
-            return
         snapshot = stash_dir / f"s{session}"
-        snapshot.mkdir(parents=True, exist_ok=True)
-        await environment.download_dir(str(self.environment_logs_dir), snapshot)
-        env_logs = shlex.quote(str(self.environment_logs_dir))
-        out_name = shlex.quote(self._OUTPUT_FILENAME)
-        await self.exec_as_agent(
-            environment,
-            f"rm -rf {env_logs}/{SESSIONS_DIRNAME}/session-{session}.jsonl "
-            f"{env_logs}/pi-s{session}-t*.txt "
-            f"{env_logs}/{out_name} "
-            f"{env_logs}/spans/*",
-        )
-
-    async def _restore_sessions(self, environment, stash_dir: Path) -> None:
         if self._is_logs_mounted(environment):
-            _restore_session_logs(self.logs_dir, stash_dir, self._OUTPUT_FILENAME)
+            _extract_session_snapshot(self.logs_dir, snapshot, session, self._OUTPUT_FILENAME, move=True)
             return
-        snapshots = sorted(
-            (p for p in stash_dir.glob("s*") if p.is_dir() and p.name[1:].isdigit()),
-            key=lambda p: int(p.name[1:]),
-        )
-        if not snapshots:
-            return
-        env_logs = shlex.quote(str(self.environment_logs_dir))
-        await self.exec_as_agent(environment, f"mkdir -p {env_logs}/{SESSIONS_DIRNAME} {env_logs}/spans")
-        final_pi = stash_dir / "pi-final.txt"
+        raw = stash_dir / f"raw-{session}"
+        raw.mkdir(parents=True, exist_ok=True)
         try:
-            await environment.download_file(str(self.environment_logs_dir / self._OUTPUT_FILENAME), final_pi)
-        except Exception:
-            pass
+            await environment.download_dir(str(self.environment_logs_dir), raw)
+            _extract_session_snapshot(raw, snapshot, session, self._OUTPUT_FILENAME, move=False)
+            await self.exec_as_agent(
+                environment,
+                _container_cleanup_command(self.environment_logs_dir, session, self._OUTPUT_FILENAME),
+            )
+        except BaseException:
+            shutil.rmtree(snapshot, ignore_errors=True)
+            raise
+        finally:
+            shutil.rmtree(raw, ignore_errors=True)
+
+    async def _restore_sessions(self, environment, stash_dir: Path, sessions: list[int]) -> None:
+        if self._is_logs_mounted(environment):
+            _restore_local_snapshots(self.logs_dir, stash_dir, sessions, self._OUTPUT_FILENAME)
+            return
+        env_logs = self.environment_logs_dir
+        out_path = shlex.quote(str(env_logs / self._OUTPUT_FILENAME))
+        exists_check = await self.exec_as_agent(
+            environment, f"[ -f {out_path} ] && [ ! -L {out_path} ] && printf yes || printf no"
+        )
+        final_pi = stash_dir / "pi-final.txt"
+        has_final_pi = (exists_check.stdout or "").strip() == "yes"
+        if has_final_pi:
+            await environment.download_file(str(env_logs / self._OUTPUT_FILENAME), final_pi)
+
+        upload_items: list[tuple[Path, PurePosixPath]] = []
+        needed_dirs: set[PurePosixPath] = set()
         pi_parts: list[bytes] = []
-        for snap in snapshots:
-            session_num = int(snap.name[1:])
-            session_file = snap / SESSIONS_DIRNAME / f"session-{session_num}.jsonl"
-            if session_file.is_file():
-                await environment.upload_file(
-                    session_file, str(self.environment_logs_dir / SESSIONS_DIRNAME / session_file.name)
-                )
-            for turn_log in sorted(snap.glob(f"pi-s{session_num}-t*.txt")):
-                if turn_log.is_file():
-                    await environment.upload_file(turn_log, str(self.environment_logs_dir / turn_log.name))
-            spans_dir = snap / "spans"
-            if spans_dir.is_dir():
-                for entry in sorted(spans_dir.iterdir()):
-                    if entry.is_file():
-                        await environment.upload_file(
-                            entry, str(self.environment_logs_dir / "spans" / entry.name)
-                        )
+        for session in sessions:
+            snap = stash_dir / f"s{session}"
+            for rel, src in _snapshot_restore_files(snap, self._OUTPUT_FILENAME):
+                target = env_logs / rel
+                upload_items.append((src, target))
+                needed_dirs.add(target.parent)
             snap_pi = snap / self._OUTPUT_FILENAME
-            if snap_pi.is_file():
+            if not _has_symlink_component(snap_pi, snap) and snap_pi.is_file():
                 pi_parts.append(snap_pi.read_bytes())
-        if final_pi.is_file():
+
+        if needed_dirs:
+            dir_cmds = []
+            for d in sorted(needed_dirs):
+                qd = shlex.quote(str(d))
+                dir_cmds.append(f"[ -L {qd} ] && rm -f {qd} || true")
+            quoted = " ".join(shlex.quote(str(d)) for d in sorted(needed_dirs))
+            await self.exec_as_agent(environment, "; ".join(dir_cmds) + f"; mkdir -p {quoted}")
+        for src, target in upload_items:
+            await environment.upload_file(src, str(target))
+
+        if has_final_pi and not final_pi.is_symlink() and final_pi.is_file():
             pi_parts.append(final_pi.read_bytes())
         if pi_parts:
+            await self.exec_as_agent(environment, f"[ -L {out_path} ] && rm -f {out_path} || true")
             merged = stash_dir / "pi-merged.txt"
             merged.write_bytes(b"".join(pi_parts))
-            await environment.upload_file(merged, str(self.environment_logs_dir / self._OUTPUT_FILENAME))
+            await environment.upload_file(merged, str(env_logs / self._OUTPUT_FILENAME))
 
 
 def _check_between_sessions(between: list[str], session_count: int) -> None:
     max_gaps = max(session_count - 1, 0)
     if len(between) > max_gaps:
+        entry_word = "entry" if len(between) == 1 else "entries"
+        session_word = "session" if session_count == 1 else "sessions"
         raise ValueError(
-            f"between_sessions has {len(between)} entries for {session_count} sessions "
+            f"between_sessions has {len(between)} {entry_word} for {session_count} {session_word} "
             f"(at most {max_gaps})"
         )
 
 
-def _move(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(src), str(dst))
-
-
-def _stash_session_logs(logs_dir: Path, stash_dir: Path, session: int, output_filename: str) -> None:
-    """Move a finished session's files out of the mounted logs dir before the next session starts."""
-    session_file = logs_dir / SESSIONS_DIRNAME / f"session-{session}.jsonl"
-    if session_file.exists():
-        _move(session_file, stash_dir / SESSIONS_DIRNAME / session_file.name)
-    for turn_log in logs_dir.glob(f"pi-s{session}-t*.txt"):
-        _move(turn_log, stash_dir / turn_log.name)
-    combined = logs_dir / output_filename
-    if combined.exists():
-        _move(combined, stash_dir / f"pi-session-{session}.txt")
-    spans_dir = logs_dir / "spans"
-    if spans_dir.is_dir():
-        for entry in list(spans_dir.iterdir()):
-            _move(entry, stash_dir / "spans" / f"s{session}" / entry.name)
-
-
-def _restore_session_logs(logs_dir: Path, stash_dir: Path, output_filename: str) -> None:
-    """Restore stashed session logs and reassemble `pi.txt` in session order."""
-    stashed_sessions = stash_dir / SESSIONS_DIRNAME
-    if stashed_sessions.is_dir():
-        for entry in stashed_sessions.iterdir():
-            _move(entry, logs_dir / SESSIONS_DIRNAME / entry.name)
-    for turn_log in stash_dir.glob("pi-s*-t*.txt"):
-        _move(turn_log, logs_dir / turn_log.name)
-    stashed_spans = stash_dir / "spans"
-    if stashed_spans.is_dir():
-        for session_spans in stashed_spans.iterdir():
-            if session_spans.is_dir():
-                for entry in session_spans.iterdir():
-                    _move(entry, logs_dir / "spans" / entry.name)
-    stashed_combined = sorted(
-        stash_dir.glob("pi-session-*.txt"),
-        key=lambda p: int(p.stem.rsplit("-", 1)[1]),
+def _container_cleanup_command(env_logs: PurePosixPath, session: int, output_filename: str) -> str:
+    logs = shlex.quote(str(env_logs))
+    session_file = shlex.quote(str(env_logs / SESSIONS_DIRNAME / f"session-{session}.jsonl"))
+    output_file = shlex.quote(str(env_logs / output_filename))
+    turn_pattern = shlex.quote(f"pi-s{session}-t*.txt")
+    spans_dir = shlex.quote(str(env_logs / "spans"))
+    pi_sessions = shlex.quote(str(env_logs / "pi" / SESSIONS_DIRNAME))
+    return (
+        f"rm -rf {session_file} {output_file} && "
+        f"find {logs} -maxdepth 1 -name {turn_pattern} -exec rm -rf {{}} + && "
+        f"if [ -d {spans_dir} ]; then find {spans_dir} -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +; fi && "
+        f"if [ -d {pi_sessions} ]; then find {pi_sessions} -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +; fi"
     )
-    if stashed_combined:
-        combined = logs_dir / output_filename
-        parts = [part.read_bytes() for part in stashed_combined]
-        if combined.exists():
-            parts.append(combined.read_bytes())
-        combined.write_bytes(b"".join(parts))
+
+
+def _has_symlink_component(path: Path, root: Path) -> bool:
+    if root.is_symlink():
+        return True
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _ensure_safe_dir(directory: Path, root: Path) -> bool:
+    if root.is_symlink():
+        return False
+    try:
+        rel = directory.relative_to(root)
+    except ValueError:
+        return False
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return False
+        if current.exists() and not current.is_dir():
+            return False
+        if not current.exists():
+            current.mkdir()
+    return True
+
+
+def _transfer_regular_file(src: Path, src_root: Path, dst: Path, dst_root: Path, *, move: bool) -> None:
+    if _has_symlink_component(src, src_root):
+        if move and src.is_symlink():
+            src.unlink()
+        return
+    if not src.is_file():
+        return
+    if not _ensure_safe_dir(dst.parent, dst_root):
+        log.warning("anyeval: skipping restore into unsafe path %s", dst)
+        return
+    if dst.is_symlink() or dst.exists():
+        return
+    if move:
+        shutil.move(str(src), str(dst))
+    else:
+        shutil.copy2(src, dst)
+
+
+def _transfer_subtree(src_dir: Path, src_root: Path, dst_dir: Path, dst_root: Path, *, move: bool) -> None:
+    if _has_symlink_component(src_dir, src_root):
+        if move and src_dir.is_symlink():
+            src_dir.unlink()
+        return
+    if not src_dir.is_dir():
+        return
+    for entry in sorted(src_dir.iterdir()):
+        target = dst_dir / entry.name
+        if entry.is_symlink():
+            if move:
+                entry.unlink()
+            continue
+        if entry.is_dir():
+            _transfer_subtree(entry, src_root, target, dst_root, move=move)
+            if move:
+                try:
+                    entry.rmdir()
+                except OSError:
+                    pass
+        elif entry.is_file():
+            _transfer_regular_file(entry, src_root, target, dst_root, move=move)
+
+
+def _extract_session_snapshot(
+    src_root: Path, snap_root: Path, session: int, output_filename: str, *, move: bool
+) -> None:
+    """Capture one finished session's files into `snap_root`, ignoring symlinks."""
+    if src_root.is_symlink() or not src_root.is_dir():
+        return
+    snap_root.mkdir(parents=True, exist_ok=True)
+    _transfer_regular_file(
+        src_root / SESSIONS_DIRNAME / f"session-{session}.jsonl",
+        src_root,
+        snap_root / SESSIONS_DIRNAME / f"session-{session}.jsonl",
+        snap_root,
+        move=move,
+    )
+    for turn_log in sorted(src_root.glob(f"pi-s{session}-t*.txt")):
+        _transfer_regular_file(turn_log, src_root, snap_root / turn_log.name, snap_root, move=move)
+    _transfer_regular_file(
+        src_root / output_filename, src_root, snap_root / output_filename, snap_root, move=move
+    )
+    _transfer_subtree(src_root / "spans", src_root, snap_root / "spans", snap_root, move=move)
+    _transfer_subtree(
+        src_root / "pi" / SESSIONS_DIRNAME,
+        src_root,
+        snap_root / "pi" / SESSIONS_DIRNAME,
+        snap_root,
+        move=move,
+    )
+
+
+def _snapshot_restore_files(snap_root: Path, output_filename: str) -> list[tuple[PurePosixPath, Path]]:
+    """All regular non-symlink files in `snap_root` other than `output_filename`, as relative paths."""
+    if not snap_root.is_dir():
+        return []
+    files: list[tuple[PurePosixPath, Path]] = []
+    for root, dirs, names in os.walk(snap_root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not (Path(root) / d).is_symlink())
+        for name in sorted(names):
+            full = Path(root) / name
+            if full.is_symlink() or not full.is_file():
+                continue
+            rel = PurePosixPath(*full.relative_to(snap_root).parts)
+            if rel == PurePosixPath(output_filename):
+                continue
+            files.append((rel, full))
+    return files
+
+
+def _restore_local_snapshots(
+    logs_dir: Path, stash_dir: Path, sessions: list[int], output_filename: str
+) -> None:
+    """Restore stashed session snapshots into `logs_dir` and reassemble `pi.txt` safely."""
+    if logs_dir.is_symlink():
+        log.warning("anyeval: refusing to restore session logs into symlinked logs_dir %s", logs_dir)
+        return
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    pi_parts: list[bytes] = []
+    for session in sessions:
+        snap = stash_dir / f"s{session}"
+        for rel, src in _snapshot_restore_files(snap, output_filename):
+            _transfer_regular_file(src, snap, logs_dir / Path(*rel.parts), logs_dir, move=True)
+        snap_pi = snap / output_filename
+        if not _has_symlink_component(snap_pi, snap) and snap_pi.is_file():
+            pi_parts.append(snap_pi.read_bytes())
+
+    if not pi_parts:
+        return
+    combined = logs_dir / output_filename
+    if combined.is_symlink():
+        combined.unlink()
+    elif combined.is_dir():
+        log.warning("anyeval: refusing to overwrite directory at %s", combined)
+        return
+    elif combined.is_file():
+        pi_parts.append(combined.read_bytes())
+    combined.write_bytes(b"".join(pi_parts))
