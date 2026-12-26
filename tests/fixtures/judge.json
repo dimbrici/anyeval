@@ -2,43 +2,43 @@
   "questions": [
     {
       "number": 1,
-      "text": "Does each decision live in one place, with no new copy of existing logic?"
+      "text": "Is aspect 1 fine?"
     },
     {
       "number": 2,
-      "text": "Does the code follow the conventions of the code around it, and reuse what already exists (helpers in the neighbouring files shown, helpers in the same file, or the standard library) instead of writing its own?"
+      "text": "Is aspect 2 fine?"
     },
     {
       "number": 3,
-      "text": "Is every new layer, option or interface needed by something today?"
+      "text": "Is aspect 3 fine?"
     },
     {
       "number": 4,
-      "text": "Does every new function do one job: none both returns a value and changes state, and none does a second unrelated thing?"
+      "text": "Is aspect 4 fine?"
     },
     {
       "number": 5,
-      "text": "Is input checked where it enters, with business logic kept separate from I/O?"
+      "text": "Is aspect 5 fine?"
     },
     {
       "number": 6,
-      "text": "Is each piece of shared mutable state changed in one place only? Answer no only if you can name two places that change the same state."
+      "text": "Is aspect 6 fine?"
     },
     {
       "number": 7,
-      "text": "Does the change fix the cause directly, with no second check or swallowed error added in place of fixing it?"
+      "text": "Is aspect 7 fine?"
     },
     {
       "number": 8,
-      "text": "Does the code stay out of other modules' private members?"
+      "text": "Is aspect 8 fine?"
     },
     {
       "number": 9,
-      "text": "Is the change as small as the task needs, with no dead code left?"
+      "text": "Is aspect 9 fine?"
     },
     {
       "number": 10,
-      "text": "Is every new name accurate: does each function, variable or class name say what it does or holds, with none that suggests something else?"
+      "text": "Is aspect 10 fine?"
     }
   ],
   "scored": [
@@ -51,5 +51,6 @@
   "dropped": [
     6
   ],
+  "context_question": 2,
   "pattern": "^[MH]\\d|^T1"
 }

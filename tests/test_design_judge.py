@@ -59,12 +59,8 @@ def test_the_shared_state_question_is_not_asked_and_the_other_numbers_stay(tmp_p
     asked = prompt(case, RUBRIC)[-1]["content"]
     answers = parse_answers(reply(all_yes()), case.line_counts, RUBRIC)
 
-    assert "\n7. Does the change fix the cause" in asked and "\n6. " not in asked and "\n10. " in asked
+    assert "\n7. Is aspect 7 fine?" in asked and "\n6. " not in asked and "\n10. " in asked
     assert [a.q for a in answers] == [1, 2, 3, 4, 5, 7, 8, 9, 10]
-
-
-def test_question_two_names_the_standard_library_and_the_same_file():
-    assert "standard library" in QUESTIONS[1] and "same file" in QUESTIONS[1]
 
 
 def test_the_case_shows_numbered_changed_code_and_no_tests_request(tmp_path):
@@ -240,3 +236,29 @@ def test_questions_option_replaces_the_questions_asked(tmp_path, capsys):
     assert main([str(tasks), str(job), "--dry-run", "--questions", str(mine)]) == 0
     out = capsys.readouterr().out
     assert "1. Is it tidy?" in out and "2. " not in out
+
+
+def test_neighbouring_files_are_labelled_for_the_question_the_file_names(tmp_path):
+    tasks, job = make(tmp_path)
+    write(tasks / "M1-thing" / "environment" / "repo" / "util.py", "def helper():\n    return 1\n")
+    write(job / "t__1" / "artifacts" / "app" / "util.py", "def helper():\n    return 1\n")
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+    assert "context for question 2 only" in prompt(case, RUBRIC)[1]["content"]
+    other = load_rubric(write(tmp_path / "other.json", json.dumps({"questions": [{"number": 1, "text": "Is it tidy?"}, {"number": 4, "text": "Is it small?"}], "scored": [1], "dropped": [], "context_question": 4, "pattern": "^X"})))
+    assert "context for question 4 only" in prompt(case, other)[1]["content"]
+
+
+def test_without_a_context_question_neighbouring_files_are_labelled_for_none(tmp_path):
+    tasks, job = make(tmp_path)
+    write(tasks / "M1-thing" / "environment" / "repo" / "util.py", "def helper():\n    return 1\n")
+    write(job / "t__1" / "artifacts" / "app" / "util.py", "def helper():\n    return 1\n")
+    case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
+    plain = load_rubric(write(tmp_path / "plain.json", json.dumps({"questions": [{"number": 1, "text": "Is it tidy?"}], "scored": [1], "dropped": [], "pattern": "^X"})))
+    text = prompt(case, plain)[1]["content"]
+    assert "## Neighbouring files, unchanged (context; do not cite them)" in text and "only" not in text.split("## Task")[0]
+
+
+def test_a_context_question_that_is_not_in_the_file_is_refused(tmp_path):
+    bad = write(tmp_path / "bad.json", json.dumps({"questions": [{"number": 1, "text": "x"}], "scored": [1], "dropped": [], "context_question": 7, "pattern": "^X"}))
+    with pytest.raises(SystemExit, match="context_question"):
+        load_rubric(bad)

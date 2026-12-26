@@ -4,7 +4,8 @@
 
 The questions come from the project under test: `judge.json` beside the tasks folder (`<project>/evals/judge.json`), or the
 file named by `--questions`. It lists the numbered questions, which of them are `scored`, which are `dropped` (kept so the
-numbers stay stable, but not asked) and the task-name `pattern` to judge by default.
+numbers stay stable, but not asked), the task-name `pattern` to judge by default and, optionally, the
+`context_question`: the one question the unchanged neighbouring files are shown for.
 
 For each trial of a task that matches the pattern the judge gets the task
 instruction and the agent's changed Python files, each line numbered and the added or changed
@@ -79,6 +80,7 @@ class Rubric:
     scored: tuple[int, ...]  # the questions the calibration showed are caught and steady; the score counts only these
     dropped: tuple[int, ...]  # kept in the file so the numbers stay stable, but not asked
     pattern: str  # the task names to judge by default
+    context_question: int | None = None  # the question that may use the neighbouring files; none when the file names none
 
     @property
     def asked(self) -> tuple[int, ...]:
@@ -89,12 +91,15 @@ def load_rubric(path: Path) -> Rubric:
     try:
         raw = json.loads(Path(path).read_text())
         questions = {int(q["number"]): str(q["text"]) for q in raw["questions"]}
-        rubric = Rubric(questions, tuple(raw["scored"]), tuple(raw["dropped"]), str(raw["pattern"]))
+        ctx = raw.get("context_question")
+        rubric = Rubric(questions, tuple(raw["scored"]), tuple(raw["dropped"]), str(raw["pattern"]), None if ctx is None else int(ctx))
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise SystemExit(f"{path}: not a usable judge file ({err!r}); it needs questions [{{number, text}}], scored, dropped and pattern")
     unknown = [q for q in rubric.scored + rubric.dropped if q not in questions]
     if unknown or set(rubric.scored) & set(rubric.dropped):
         raise SystemExit(f"{path}: scored and dropped must name questions in the file, and no question may be both (see {sorted(set(unknown))})")
+    if rubric.context_question is not None and rubric.context_question not in questions:
+        raise SystemExit(f"{path}: context_question {rubric.context_question} is not a question in the file")
     return rubric
 
 
@@ -112,7 +117,7 @@ class Case:
     instruction: str
     files: dict[str, str]  # relative path -> text shown (numbered, marked), the judge's whole view of the code
     line_counts: dict[str, int]  # relative path -> number of lines in the agent's file
-    context: dict[str, str] = field(default_factory=dict)  # unchanged files next to the changed ones, shown for question 2 only
+    context: dict[str, str] = field(default_factory=dict)  # unchanged files next to the changed ones, shown for one question only (the rubric's context_question)
 
 
 @dataclass(frozen=True)
@@ -223,7 +228,8 @@ def prompt(case: Case, rubric: Rubric) -> list[dict]:
     code = "\n\n".join(f"### {path}\n{text}" for path, text in case.files.items())
     questions = "\n".join(f"{i}. {rubric.questions[i]}" for i in rubric.asked)
     near = "".join(f"### {path}\n{text}\n\n" for path, text in case.context.items())
-    context = f"## Neighbouring files, unchanged (context for question 2 only; do not cite them)\n{near}" if near else ""
+    label = f"context for question {rubric.context_question} only" if rubric.context_question is not None else "context"
+    context = f"## Neighbouring files, unchanged ({label}; do not cite them)\n{near}" if near else ""
     user = f"{context}## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}\n\n## Open question\n{OPEN_QUESTION}"
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
 
