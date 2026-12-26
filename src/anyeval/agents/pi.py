@@ -16,7 +16,8 @@
    it and a new session starts without the earlier transcript, in the same working folder.
    `agent/pi.txt` holds every turn, each after a marker line, so the verdict can judge the last
    one. The script stops at the first turn that fails or does not end normally.
-5. Pi settings per arm (`--ak pi_settings=...`), such as compaction thresholds.
+5. Pi settings per arm (`--ak pi_settings=...`), such as compaction thresholds, merged into the
+   settings the image already has.
 
 anyeval's core knows only the traceparent; pi-meter is known here, in the pi adapter.
 Tracing only observes: a failure here is logged and never changes the trial.
@@ -36,6 +37,7 @@ from harbor.agents.installed.pi import Pi, PiOptions
 from harbor.agents.options import Cli
 from pydantic import Field, TypeAdapter, ValidationError, field_validator, model_validator
 
+from anyeval.agents.pi_settings import merge_settings, parse_settings
 from anyeval.tracing.otlp_env import agent_otlp_env
 from anyeval.tracing.trial_trace import traceparent_for
 from anyeval.verdict import TURN_MARKER, parse_agent_end
@@ -99,7 +101,7 @@ class TracedPiOptions(PiOptions):
     )
     pi_settings: dict[str, Any] | None = Field(
         default=None,
-        description="Pi's global settings.json for this arm, replacing one already in the image.",
+        description="Settings for this arm, merged into pi's global settings.json in the image.",
     )
 
     @field_validator("sessions", mode="before")
@@ -142,7 +144,7 @@ class TracedPi(Pi):
         if traceparent is not None:
             await self._quietly(environment, self._settings_command(traceparent), "writing pi-meter settings")
         if self.options.pi_settings is not None:
-            await self.exec_as_agent(environment, self._pi_settings_command(self.options.pi_settings))
+            await self._write_pi_settings(environment, self.options.pi_settings)
         if self.options.setup_command:
             await self.exec_as_agent(environment, self.options.setup_command)
         try:
@@ -153,6 +155,16 @@ class TracedPi(Pi):
         finally:
             if traceparent is not None:
                 await self._quietly(environment, self.options.flush_command, "running pi-meter flush")
+
+    async def _write_pi_settings(self, environment, arm: dict[str, Any]) -> None:
+        for folder in CONFIG_DIRS:
+            path = f"{folder}/settings.json"
+            found = await self.exec_as_agent(environment, f'[ ! -f "{path}" ] || cat "{path}"')
+            settings = merge_settings(parse_settings(found.stdout or "", path), arm)
+            await self.exec_as_agent(
+                environment,
+                f"mkdir -p \"{folder}\" && printf '%s' {shlex.quote(json.dumps(settings))} > \"{path}\"",
+            )
 
     @property
     def _scripted(self) -> bool:
@@ -217,13 +229,6 @@ class TracedPi(Pi):
         context.n_cache_tokens = sum(m.cached_tokens or 0 for m in used)
         costs = [m.cost_usd for m in used if m.cost_usd is not None]
         context.cost_usd = sum(costs) if costs else None
-
-    def _pi_settings_command(self, settings: dict[str, Any]) -> str:
-        folders = " ".join(f'"{folder}"' for folder in CONFIG_DIRS)
-        return (
-            f'for dir in {folders}; do mkdir -p "$dir" && '
-            f"printf '%s' {shlex.quote(json.dumps(settings))} > \"$dir/settings.json\" || exit 1; done"
-        )
 
     def _settings_command(self, traceparent: str) -> str:
         settings = {
