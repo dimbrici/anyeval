@@ -2,7 +2,8 @@
 
 Tooling for evaluating coding-agent harnesses.
 
-- [eval-trace](eval-trace/README.md): per-step timing and cost of an eval trial, loaded into a local MLflow.
+**Start here: [Run your first comparison](docs/run-your-first-comparison.md)**, from a clean clone to a table of two arms.
+
 - [quality](#quality-scores): edge tests and planted faults, scored on a finished trial's saved `/app`. Never changes a reward.
 - [complexity](#complexity-scores): how much code a trial added and how tangled it is, next to the reference solution's numbers.
 - [scripted trials](#scripted-multi-turn-and-multi-session-trials): several turns and several pi sessions in one trial, for long-context and memory harnesses.
@@ -30,7 +31,7 @@ Per trial: lines added plus removed, files changed, new functions, the highest a
 
 By default `anyeval.agents.pi:TracedPi` sends the task's instruction to pi once. A script replaces that with several turns, over one or more sessions, so a harness can be tested on a long conversation or on what it remembers from an earlier session.
 
-`job.yaml`, two arms with the same script:
+`job.yaml`, two agents with the same script. `anyeval.compare` treats one job folder as one arm, so to compare them put each in its own job file:
 
 ```yaml
 jobs_dir: jobs
@@ -41,6 +42,7 @@ agents:
     model_name: provider/model-name
     kwargs:
       version: "1.8.0"
+      skip_install: true   # the eval-plain image has pi
       sessions_file: /opt/sessions.json
       pi_settings: {compaction: {reserveTokens: 16384}}
   - import_path: anyeval.agents.pi:TracedPi
@@ -53,7 +55,9 @@ tasks:
   - path: path/to/task
 ```
 
-`sessions.json`, copied into the task's image at `/opt/sessions.json`:
+The example above shows the options only. A job file that runs as it is: [examples/first-comparison/scripted.yaml](examples/first-comparison/scripted.yaml).
+
+For `sessions_file`, put `sessions.json` in the task's `environment/` folder and add `COPY sessions.json /opt/sessions.json` to its Dockerfile. Every arm that runs the task then has the file, so use inline `sessions` when another arm must not see the script:
 
 ```json
 {"sessions": [
@@ -83,7 +87,7 @@ How a script runs:
 
 - `{instruction}` in a prompt stands for the task's own instruction. Without it, pi never sees that instruction.
 - Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not.
-- `agent/pi.txt` holds every turn, each after an `anyeval_turn` line. `anyeval.verdict` judges how the last turn ended.
+- `agent/pi.txt` holds every turn, each after an `anyeval_turn` line, and `agent/pi-s<N>-t<M>.txt` holds one turn. `anyeval.verdict` judges how the last turn ended.
 - The script stops at the first turn that crashes, times out or ends on a model provider error.
 - Token and cost figures in `result.json` cover all sessions. No `agent/trajectory.json` is written.
 - `max_turns` counts per turn, not per trial, and a turn that reaches it ends the script.
