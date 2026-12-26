@@ -2,7 +2,8 @@
 
 Tooling for evaluating coding-agent harnesses.
 
-- [eval-trace](eval-trace/README.md): per-step timing and cost of an eval trial, loaded into a local MLflow.
+**Start here: [Run your first comparison](docs/run-your-first-comparison.md)**, from a clean clone to a table of two arms.
+
 - [quality](#quality-scores): edge tests and planted faults, scored on a finished trial's saved `/app`. Never changes a reward.
 - [complexity](#complexity-scores): how much code a trial added and how tangled it is, next to the reference solution's numbers.
 - [scripted trials](#scripted-multi-turn-and-multi-session-trials): several turns and several pi sessions in one trial, for long-context and memory harnesses.
@@ -30,7 +31,7 @@ Per trial: lines added plus removed, files changed, new functions, the highest a
 
 By default `anyeval.agents.pi:TracedPi` sends the task's instruction to pi once. A script replaces that with several turns, over one or more sessions, so a harness can be tested on a long conversation or on what it remembers from an earlier session.
 
-`job.yaml`, two arms with the same script:
+`job.yaml`, two agents with the same script. `anyeval.compare` treats one job folder as one arm, so to compare them put each in its own job file:
 
 ```yaml
 jobs_dir: jobs
@@ -41,6 +42,7 @@ agents:
     model_name: provider/model-name
     kwargs:
       version: "1.8.0"
+      skip_install: true   # the eval-plain image has pi
       sessions_file: /opt/sessions.json
       pi_settings: {compaction: {reserveTokens: 16384}}
   - import_path: anyeval.agents.pi:TracedPi
