@@ -79,4 +79,4 @@ How a script runs:
 
 The agent under test can read a `sessions_file` in its container, later prompts included. Use `sessions` in `job.yaml` when it must not.
 
-`anyeval.compare` takes cost from pi-meter's run totals, which as of pi-meter v0.5.0 leave out pi's compaction summary calls. `result.json`'s cost includes them.
+`anyeval.compare` takes cost from pi-meter's run totals. They include pi's compaction summary calls from pi-meter v0.5.1, the version `eval/img` pins. Trials recorded with an older pi-meter leave them out, so compare their cost from `result.json`.
