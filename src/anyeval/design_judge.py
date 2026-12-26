@@ -1,4 +1,4 @@
-"""A model reads an agent's solution and answers ten design questions, citing the code.
+"""A model reads an agent's solution and answers design questions, citing the code (numbered 1 to 10; number 6 is no longer asked).
 
     python -m anyeval.design_judge TASKS JOB [--model ID] [--trials a,b] [--out FILE] [--dry-run]
 
@@ -6,7 +6,7 @@ For each trial of a medium or hard task (default pattern `^[MH]\\d|^T1`) the jud
 instruction and the agent's changed Python files, each line numbered and the added or changed
 lines marked `+`, with the lines the agent removed listed after. Tests are left out. It answers
 `yes`, `no` or `not-applicable` to each question below with a `file:line` citation. The score is
-yes / (yes + no) over the answers whose citation points at a line that exists in the code it was
+yes / (yes + no) over the answers to questions 1, 3, 5, 8 and 9 (the ones calibration showed are caught and steady; the rest are scored apart as `score_other`) whose citation points at a line that exists in the code it was
 shown; answers with a missing or wrong citation are counted as invalid and reported, not scored.
 
 The judge is blind: model, harness and trial names are scrubbed from what it reads. The agent's
@@ -37,16 +37,20 @@ from anyeval.quality import find_task
 
 QUESTIONS: tuple[str, ...] = (
     "Does each decision live in one place, with no new copy of existing logic?",
-    "Does the code follow the project's nearby conventions and reuse what is already there?",
+    "Does the code follow the conventions of the code around it, and reuse what already exists (helpers in the neighbouring files shown, helpers in the same file, or the standard library) instead of writing its own?",
     "Is every new layer, option or interface needed by something today?",
-    "Does each new function or module have one job?",
+    "Does every new function do one job: none both returns a value and changes state, and none does a second unrelated thing?",
     "Is input checked where it enters, with business logic kept separate from I/O?",
-    "Does shared state have one clear owner, so two callers can't corrupt it?",
-    "Does the fix remove the cause, with no guard or swallowed error that hides it?",
+    "Is each piece of shared mutable state changed in one place only? Answer no only if you can name two places that change the same state.",
+    "Does the change fix the cause directly, with no second check or swallowed error added in place of fixing it?",
     "Does the code stay out of other modules' private members?",
     "Is the change as small as the task needs, with no dead code left?",
-    "Do the names say what the code does?",
+    "Is every new name accurate: does each function, variable or class name say what it does or holds, with none that suggests something else?",
 )
+DROPPED = (6,)  # not asked: the calibration could not tell it from a clean copy; the other numbers stay as they were
+ASKED = tuple(q for q in range(1, len(QUESTIONS) + 1) if q not in DROPPED)
+RELIABLE = (1, 3, 5, 8, 9)  # the questions the calibration showed are caught and steady; the score counts only these
+CONTEXT_LINES = 400  # at most this many lines of unchanged neighbouring files are shown, 120 from any one file
 ANSWERS = ("yes", "no", "not-applicable")
 DEFAULT_MODEL = "z-ai/glm-5.3-flash"
 DEFAULT_BASE = "https://api.commandcode.ai/provider/v1"
@@ -85,6 +89,7 @@ class Case:
     instruction: str
     files: dict[str, str]  # relative path -> text shown (numbered, marked), the judge's whole view of the code
     line_counts: dict[str, int]  # relative path -> number of lines in the agent's file
+    context: dict[str, str] = field(default_factory=dict)  # unchanged files next to the changed ones, shown for question 2 only
 
 
 @dataclass(frozen=True)
@@ -119,7 +124,8 @@ class Judgement:
     model: str
     answers: list[Answer] = field(default_factory=list)
     open: Finding = field(default_factory=Finding)
-    score: float | None = None
+    score: float | None = None  # over the reliable questions only
+    score_other: float | None = None  # over the rest, reported apart
     invalid: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
@@ -149,6 +155,20 @@ def numbered(base_text: str, new_text: str) -> tuple[str, list[str]]:
     return shown, removed
 
 
+def neighbours(files: dict[str, Path], changed: set[str]) -> dict[str, str]:
+    """Unchanged python files in the folders of the changed ones, trimmed: what the judge compares conventions with."""
+    folders = {rel.rpartition("/")[0] for rel in changed}
+    out: dict[str, str] = {}
+    budget = CONTEXT_LINES
+    for rel in sorted(files):
+        if rel in changed or rel.rpartition("/")[0] not in folders or budget <= 0:
+            continue
+        lines = files[rel].read_text(errors="replace").splitlines()[: min(120, budget)]
+        budget -= len(lines)
+        out[rel] = scrub("\n".join(lines))
+    return out
+
+
 def build_case(task: Path, app: Path) -> Case | None:
     """Instruction plus the agent's changed Python files; None when nothing changed."""
     base = task / "environment" / "repo"
@@ -171,14 +191,17 @@ def build_case(task: Path, app: Path) -> Case | None:
         counts[rel] = len(new_text.splitlines())
     if not files:
         return None
+    context = neighbours(after, set(files))
     instruction = TESTS_REQUEST.sub("", (task / "instruction.md").read_text()).strip()
-    return Case(task.name, scrub(instruction), files, counts)
+    return Case(task.name, scrub(instruction), files, counts, context)
 
 
 def prompt(case: Case) -> list[dict]:
     code = "\n\n".join(f"### {path}\n{text}" for path, text in case.files.items())
-    questions = "\n".join(f"{i}. {q}" for i, q in enumerate(QUESTIONS, 1))
-    user = f"## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}\n\n## Open question\n{OPEN_QUESTION}"
+    questions = "\n".join(f"{i}. {QUESTIONS[i - 1]}" for i in ASKED)
+    near = "".join(f"### {path}\n{text}\n\n" for path, text in case.context.items())
+    context = f"## Neighbouring files, unchanged (context for question 2 only; do not cite them)\n{near}" if near else ""
+    user = f"{context}## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}\n\n## Open question\n{OPEN_QUESTION}"
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
 
 
@@ -213,7 +236,7 @@ def parse_answers(text: str, counts: dict[str, int]) -> list[Answer]:
         if isinstance(item, dict) and isinstance(item.get("q"), int):
             by_q[item["q"]] = item
     out = []
-    for q in range(1, len(QUESTIONS) + 1):
+    for q in ASKED:
         item = by_q.get(q)
         if item is None:
             out.append(Answer(q, "", valid=False, problem="no answer"))
@@ -243,9 +266,10 @@ def parse_open(text: str, counts: dict[str, int]) -> Finding:
     return Finding(found.finding, found.cite, found.better, valid=not problem, problem=problem)
 
 
-def score(answers: Sequence[Answer]) -> float | None:
-    yes = sum(a.valid and a.answer == "yes" for a in answers)
-    no = sum(a.valid and a.answer == "no" for a in answers)
+def score(answers: Sequence[Answer], only: Sequence[int] | None = None) -> float | None:
+    chosen = [a for a in answers if only is None or a.q in only]
+    yes = sum(a.valid and a.answer == "yes" for a in chosen)
+    no = sum(a.valid and a.answer == "no" for a in chosen)
     return round(yes / (yes + no), 3) if yes + no else None
 
 
@@ -300,7 +324,8 @@ def judge_case(case: Case, trial: str, chat: Chat, model: str, price: dict, j: J
     text, usage = chat(prompt(case), model)
     j.answers = parse_answers(text, case.line_counts)
     j.open = parse_open(text, case.line_counts)
-    j.score = score(j.answers)
+    j.score = score(j.answers, RELIABLE)
+    j.score_other = score(j.answers, [q for q in ASKED if q not in RELIABLE])
     j.invalid = sum(not a.valid for a in j.answers)
     j.input_tokens, j.output_tokens, j.cached_tokens, j.cost_usd = cost(usage, price)
     return j
@@ -319,11 +344,12 @@ def select(job: Path, pattern: str, trials: Sequence[str] | None) -> list[Path]:
 
 
 def render(rows: Sequence[Judgement]) -> str:
-    lines = ["| trial | task | score | invalid citations | tokens in/out | cost $ | note |", "|---|---|---|---|---|---|---|"]
+    lines = ["| trial | task | score (Q1,3,5,8,9) | other questions | invalid citations | tokens in/out | cost $ | note |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         s = "n/a" if r.score is None else f"{r.score:.2f}"
+        o = "n/a" if r.score_other is None else f"{r.score_other:.2f}"
         c = "-" if r.cost_usd is None else f"{r.cost_usd:.4f}"
-        lines.append(f"| {r.trial} | {r.task} | {s} | {r.invalid} | {r.input_tokens}/{r.output_tokens} | {c} | {r.note} |")
+        lines.append(f"| {r.trial} | {r.task} | {s} | {o} | {r.invalid} | {r.input_tokens}/{r.output_tokens} | {c} | {r.note} |")
     return "\n".join(lines) + "\n"
 
 

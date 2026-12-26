@@ -23,7 +23,7 @@ import random
 from pathlib import Path
 from typing import Sequence
 
-from anyeval.design_judge import QUESTIONS, build_case
+from anyeval.design_judge import ASKED, QUESTIONS, build_case
 from anyeval.quality import find_task
 
 README = """# Grading sheet
@@ -54,8 +54,9 @@ with open(here / "answers.csv", newline="") as f:
 per_q = {q: [0, 0] for q in range(1, 11)}
 diffs = []
 for ex in key["examples"]:
-    for q in range(1, 11):
-        theirs = norm.get(ex["answers"][q - 1]["answer"], "")
+    judged = {a["q"]: a for a in ex["answers"]}
+    for q in judged:
+        theirs = norm.get(judged[q]["answer"], "")
         ours = mine.get(ex["id"], {}).get(q, "")
         if not ours:
             continue
@@ -63,7 +64,7 @@ for ex in key["examples"]:
         if ours == theirs:
             per_q[q][0] += 1
         else:
-            diffs.append((ex["id"], q, ours, theirs, ex["answers"][q - 1]["cite"], ex["answers"][q - 1]["why"]))
+            diffs.append((ex["id"], q, ours, theirs, judged[q]["cite"], judged[q]["why"]))
 total = sum(b for _, b in per_q.values())
 if not total:
     sys.exit("answers.csv has no answers yet")
@@ -79,7 +80,7 @@ for ex_id, q, ours, theirs, cite, why in diffs:
 
 def example_text(number: str, case) -> str:
     code = "\n\n".join(f"### {path}\n```\n{text}\n```" for path, text in case.files.items())
-    questions = "\n".join(f"{i}. {q}" for i, q in enumerate(QUESTIONS, 1))
+    questions = "\n".join(f"{i}. {QUESTIONS[i - 1]}" for i in ASKED)
     return f"# Example {number}\n\n## Task\n{case.instruction}\n\n## Changed files\n{code}\n\n## Questions\nAnswer in `answers.csv` with yes, no or na.\n\n{questions}\n"
 
 
