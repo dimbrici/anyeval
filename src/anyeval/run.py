@@ -9,6 +9,7 @@ job.yaml is a plain Harbor JobConfig (the same file `harbor run -c` takes). The
 Harbor CLI cannot register trial hooks, so anyeval creates the job itself. Agents
 join a trial's trace through their adapter (see anyeval.agents.pi). The labels in
 OTEL_RESOURCE_ATTRIBUTES are optional; MLflow shows each one as a column of its trace list.
+A missing eval-plain image is built first when a task of the job starts from it (see anyeval.images).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from anyeval.images import ImageError, ensure_eval_plain
 from anyeval.tracing.trial_trace import TrialTrace
 
 
@@ -68,6 +70,11 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] = os.environ)
     from harbor.models.job.config import JobConfig
 
     config = JobConfig.model_validate(yaml.safe_load(args.config.read_text()))
+    try:
+        ensure_eval_plain(config)
+    except ImageError as error:
+        print(f"anyeval: {error}", file=sys.stderr)
+        return 2
     asyncio.run(run_job(config, _tracer_provider()))
     return 0
 
