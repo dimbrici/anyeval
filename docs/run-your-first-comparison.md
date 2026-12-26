@@ -140,6 +140,7 @@ Change `agents:` in a job file.
 | `extensions` | Paths of pi extensions inside the container. |
 | `setup_command` | Runs in the container before pi, for example to install an extension. It needs network there. |
 | `sessions`, `sessions_file` | [Several turns and sessions](../README.md#scripted-multi-turn-and-multi-session-trials) in place of one prompt. |
+| `between_sessions` | Shell commands run in the container between consecutive scripted sessions (for example, to retire a session-1 fixture). |
 | `pi_settings` | pi settings, [merged](../README.md#how-pi_settings-merges) into the image's. |
 
 At the top level of a job file, `job_name` and `jobs_dir` decide the job folder.

@@ -70,6 +70,7 @@ For `sessions_file`, put `sessions.json` in the task's `environment/` folder and
 |---|---|
 | `sessions` | The script inline: a list of sessions, each a list of prompts. |
 | `sessions_file` | A `.json` or YAML file in the container with `{"sessions": [...]}`. Set this or `sessions`, not both. |
+| `between_sessions` | Shell commands run in the container between consecutive sessions (entry 0 runs after session 1 and before session 2). Blank entries are skipped; a failing command stops the trial. |
 | `pi_settings` | Merged into pi's global `settings.json` before pi starts. Works with or without a script. [How it merges](#how-pi_settings-merges). |
 
 ### How `pi_settings` merges
@@ -86,7 +87,7 @@ A `settings.json` in the image that is not a JSON object stops the trial.
 How a script runs:
 
 - `{instruction}` in a prompt stands for the task's own instruction. Without it, pi never sees that instruction.
-- Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not.
+- Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not. Earlier sessions' transcripts, turn logs, `pi.txt`, and spans are moved out of the container's mounted log folder while later sessions run, then restored when the script finishes so later sessions cannot read earlier transcripts off disk.
 - `agent/pi.txt` holds every turn, each after an `anyeval_turn` line, and `agent/pi-s<N>-t<M>.txt` holds one turn. `anyeval.verdict` judges how the last turn ended.
 - The script stops at the first turn that crashes, times out or ends on a model provider error.
 - Token and cost figures in `result.json` cover all sessions. No `agent/trajectory.json` is written.

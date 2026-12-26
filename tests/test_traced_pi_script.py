@@ -263,3 +263,239 @@ def test_the_context_counts_every_session_and_compaction_of_a_script(tmp_path, c
     agent.populate_context_post_run(context)
     assert (context.n_input_tokens, context.n_output_tokens, context.n_cache_tokens) == (33, 6, 3)
     assert context.cost_usd == 0.875
+
+
+def test_earlier_session_logs_are_hidden_during_later_sessions_and_restored_after(tmp_path, monkeypatch):
+    """Session 2 must not see session 1's transcript, turn logs, pi.txt, or spans in logs_dir."""
+    agent = make(tmp_path, sessions=[["s1-t1", "s1-t2"], ["s2-t1"]])
+    logs = agent.logs_dir
+    seen_during_s2: list[str] = []
+
+    class Result:
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    async def fake_exec(self, environment, command, env=None, cwd=None, timeout_sec=None):
+        if command.startswith("grep "):
+            return Result(SETTLED)
+        if command.startswith("printf '%s\\n' ") and "/logs/agent/pi.txt" in command:
+            marker = shlex.split(command)[2]
+            mode = "a" if " >> " in command else "w"
+            with (logs / "pi.txt").open(mode) as fh:
+                fh.write(marker + "\n")
+        elif command.startswith("cat /logs/agent/pi-s") and " >> /logs/agent/pi.txt" in command:
+            name = Path(command.split()[1]).name
+            with (logs / "pi.txt").open("a") as fh:
+                fh.write((logs / name).read_text())
+        return Result()
+
+    async def fake_pi_run(self, instruction, environment, context):
+        if instruction == "s2-t1":
+            seen_during_s2.extend(
+                sorted(str(p.relative_to(logs)) for p in logs.rglob("*") if p.is_file())
+            )
+        session_file = logs / "sessions" / Path(self._session_path).name
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        with session_file.open("a") as fh:
+            fh.write(f"transcript:{instruction}\n")
+        (logs / self._OUTPUT_FILENAME).write_text(f"out:{instruction}\n")
+        spans = logs / "spans"
+        spans.mkdir(exist_ok=True)
+        (spans / f"{instruction}.totals.json").write_text("{}")
+
+    monkeypatch.setattr(BaseInstalledAgent, "_exec", fake_exec)
+    monkeypatch.setattr(Pi, "run", fake_pi_run)
+    monkeypatch.setattr(traced, "traceparent_for", lambda logs_dir: TP)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+
+    run(agent)
+
+    # During session 2, only session 2's own marker in pi.txt exists — nothing from session 1.
+    assert seen_during_s2 == ["pi.txt"]
+    assert (logs / "sessions" / "session-1.jsonl").read_text() == "transcript:s1-t1\ntranscript:s1-t2\n"
+    assert (logs / "sessions" / "session-2.jsonl").read_text() == "transcript:s2-t1\n"
+    assert (logs / "pi-s1-t1.txt").read_text() == "out:s1-t1\n"
+    assert (logs / "pi-s1-t2.txt").read_text() == "out:s1-t2\n"
+    assert (logs / "pi-s2-t1.txt").read_text() == "out:s2-t1\n"
+    assert sorted(p.name for p in (logs / "spans").iterdir()) == [
+        "s1-t1.totals.json",
+        "s1-t2.totals.json",
+        "s2-t1.totals.json",
+    ]
+    pi_lines = (logs / "pi.txt").read_text().splitlines()
+    assert pi_lines == [
+        '{"type": "anyeval_turn", "session": 1, "turn": 1}',
+        "out:s1-t1",
+        '{"type": "anyeval_turn", "session": 1, "turn": 2}',
+        "out:s1-t2",
+        '{"type": "anyeval_turn", "session": 2, "turn": 1}',
+        "out:s2-t1",
+    ]
+
+
+def test_stashed_session_logs_are_still_restored_when_later_session_crashes(tmp_path, monkeypatch):
+    agent = make(tmp_path, sessions=[["s1"], ["s2"]])
+    logs = agent.logs_dir
+
+    class Result:
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    async def fake_exec(self, environment, command, env=None, cwd=None, timeout_sec=None):
+        if command.startswith("grep "):
+            return Result(SETTLED)
+        return Result()
+
+    async def fake_pi_run(self, instruction, environment, context):
+        session_file = logs / "sessions" / Path(self._session_path).name
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        session_file.write_text(f"transcript:{instruction}\n")
+        (logs / self._OUTPUT_FILENAME).write_text(f"out:{instruction}\n")
+        (logs / "pi.txt").write_text(f"combined:{instruction}\n")
+        if instruction == "s2":
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(BaseInstalledAgent, "_exec", fake_exec)
+    monkeypatch.setattr(Pi, "run", fake_pi_run)
+    monkeypatch.setattr(traced, "traceparent_for", lambda logs_dir: TP)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run(agent)
+
+    assert (logs / "sessions" / "session-1.jsonl").read_text() == "transcript:s1\n"
+    assert (logs / "sessions" / "session-2.jsonl").read_text() == "transcript:s2\n"
+    assert (logs / "pi.txt").read_text() == "combined:s1\ncombined:s2\n"
+
+
+def test_unmounted_environment_downloads_deletes_and_reuploads_earlier_session_logs(tmp_path, monkeypatch):
+    """When /logs/agent lives only inside the container (not bind-mounted), session 1 files are
+    downloaded to host stash, deleted in the container before session 2, and re-uploaded after."""
+    import shutil
+
+    agent = make(tmp_path, sessions=[["s1-t1"], ["s2-t1"]])
+    container_logs = tmp_path / "container-fs" / "logs" / "agent"
+    container_logs.mkdir(parents=True)
+    seen_during_s2: list[str] = []
+
+    class FakeUnmountedEnv:
+        def is_path_mounted(self, environment_path, host_path):
+            return False
+
+        async def download_dir(self, source_dir, target_dir):
+            assert source_dir == "/logs/agent"
+            shutil.copytree(container_logs, Path(target_dir), dirs_exist_ok=True)
+
+        async def download_file(self, source_path, target_path):
+            rel = Path(source_path).relative_to("/logs/agent")
+            src = container_logs / rel
+            if not src.exists():
+                raise FileNotFoundError(src)
+            shutil.copy2(src, target_path)
+
+        async def upload_file(self, source_path, target_path):
+            rel = Path(target_path).relative_to("/logs/agent")
+            dst = container_logs / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_path, dst)
+
+    class Result:
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    async def fake_exec(self, environment, command, env=None, cwd=None, timeout_sec=None):
+        if command.startswith("grep "):
+            return Result(SETTLED)
+        if command.startswith("rm -rf "):
+            for token in shlex.split(command)[2:]:
+                rel = Path(token).relative_to("/logs/agent")
+                if "*" in rel.name:
+                    parent = container_logs / rel.parent
+                    if parent.is_dir():
+                        for match in parent.glob(rel.name):
+                            if match.is_dir():
+                                shutil.rmtree(match)
+                            else:
+                                match.unlink()
+                else:
+                    target = container_logs / rel
+                    if target.exists():
+                        target.unlink()
+        elif command.startswith("printf '%s\\n' ") and "/logs/agent/pi.txt" in command:
+            marker = shlex.split(command)[2]
+            mode = "a" if " >> " in command else "w"
+            with (container_logs / "pi.txt").open(mode) as fh:
+                fh.write(marker + "\n")
+        elif command.startswith("cat /logs/agent/pi-s") and " >> /logs/agent/pi.txt" in command:
+            name = Path(command.split()[1]).name
+            with (container_logs / "pi.txt").open("a") as fh:
+                fh.write((container_logs / name).read_text())
+        return Result()
+
+    async def fake_pi_run(self, instruction, environment, context):
+        if instruction == "s2-t1":
+            seen_during_s2.extend(
+                sorted(str(p.relative_to(container_logs)) for p in container_logs.rglob("*") if p.is_file())
+            )
+        session_file = container_logs / "sessions" / Path(self._session_path).name
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        session_file.write_text(f"transcript:{instruction}\n")
+        (container_logs / self._OUTPUT_FILENAME).write_text(f"out:{instruction}\n")
+        spans = container_logs / "spans"
+        spans.mkdir(exist_ok=True)
+        (spans / f"{instruction}.totals.json").write_text("{}")
+
+    monkeypatch.setattr(BaseInstalledAgent, "_exec", fake_exec)
+    monkeypatch.setattr(Pi, "run", fake_pi_run)
+    monkeypatch.setattr(traced, "traceparent_for", lambda logs_dir: TP)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+
+    asyncio.run(agent.run("do it", FakeUnmountedEnv(), None))
+
+    assert seen_during_s2 == ["pi.txt"]
+    assert (container_logs / "sessions" / "session-1.jsonl").read_text() == "transcript:s1-t1\n"
+    assert (container_logs / "sessions" / "session-2.jsonl").read_text() == "transcript:s2-t1\n"
+    assert (container_logs / "pi-s1-t1.txt").read_text() == "out:s1-t1\n"
+    assert (container_logs / "pi-s2-t1.txt").read_text() == "out:s2-t1\n"
+    assert sorted(p.name for p in (container_logs / "spans").iterdir()) == [
+        "s1-t1.totals.json",
+        "s2-t1.totals.json",
+    ]
+    assert (container_logs / "pi.txt").read_text().splitlines() == [
+        '{"type": "anyeval_turn", "session": 1, "turn": 1}',
+        "out:s1-t1",
+        '{"type": "anyeval_turn", "session": 2, "turn": 1}',
+        "out:s2-t1",
+    ]
+
+
+def test_between_sessions_commands_run_at_session_boundaries_and_skip_blanks(tmp_path, container):
+    run(
+        make(
+            tmp_path,
+            sessions=[["s1"], ["s2"], ["s3"]],
+            between_sessions=["", "rm -f /usr/local/bin/tool"],
+        )
+    )
+    events = [c for c in container.log if c.startswith("<pi") or c == "rm -f /usr/local/bin/tool"]
+    assert events == ["<pi s1>", "<pi s2>", "rm -f /usr/local/bin/tool", "<pi s3>"]
+
+
+def test_a_failed_between_sessions_command_stops_the_script_and_still_flushes(tmp_path, container):
+    container.fail.add("rotate-env")
+    with pytest.raises(RuntimeError, match="rotate-env"):
+        run(make(tmp_path, sessions=[["s1"], ["s2"]], between_sessions=["rotate-env"]))
+    assert [prompt for prompt, _, _ in container.runs] == ["s1"]
+    assert container.log[-1] == "pi-meter flush"
+
+
+def test_between_sessions_validation(tmp_path, container):
+    with pytest.raises(ValueError, match="requires sessions"):
+        make(tmp_path / "no-script", between_sessions=["echo hi"])
+    with pytest.raises(ValueError, match="at most 1"):
+        make(tmp_path / "too-many", sessions=[["s1"], ["s2"]], between_sessions=["a", "b"])
+    with pytest.raises(ValueError, match="list of shell commands"):
+        make(tmp_path / "not-list", sessions=[["s1"], ["s2"]], between_sessions="rm -f /x")
+    container.files["/s.json"] = '{"sessions": [["s1"], ["s2"]]}'
+    with pytest.raises(ValueError, match="at most 1"):
+        run(make(tmp_path / "from-file", sessions_file="/s.json", between_sessions=["a", "b"]))
