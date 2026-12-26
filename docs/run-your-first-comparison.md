@@ -99,6 +99,10 @@ Each trial has a verdict:
 
 The last column, `cost from run totals`, should read `1/1` here. `0/1` means pi-meter did not run, and the cost shown covers the main session only, or nothing.
 
+Two lines during a run are expected: `LiteLLM could not resolve model` for a model it has no price list for (pi still runs it, so ignore the advice to set `OPENAI_BASE_URL`), and `anyeval did not build it` when you built `eval-plain` yourself.
+
+Tokens in the table are those of the pi sessions anyeval runs, all turns of a script included. Sessions an arm starts on its own, such as workers, are in the run-total cost but not in the tokens.
+
 A run finishing is not a trial passing. Read the table, and for anything odd read the trial's folder: `agent/pi.txt` (what pi did), `trial.log`, `exception.txt`.
 
 **To run again**, delete the job folder or change `job_name`. Harbor resumes a job folder that exists, and does not repeat finished trials.
@@ -115,7 +119,15 @@ my-task/
 └── tests/test.sh           writes 1 or 0 to /logs/verifier/reward.txt
 ```
 
-The agent does not see `tests/`. List the folder under `tasks:` in every arm's job file.
+The agent does not see `tests/`. Harbor mounts it at `/tests` after the agent has finished and runs `test.sh`, which must create `/logs/verifier` itself. `eval-plain` has `pytest`.
+
+Check the task before you pay for a model. With your reference solution in a folder `solution/`, this must end with `1`; with the untouched starting code it must end with `0`:
+
+```bash
+docker run --rm -v "$PWD/solution:/app" -v "$PWD/my-task/tests:/tests:ro" eval-plain bash -c 'bash /tests/test.sh; cat /logs/verifier/reward.txt'
+```
+
+List the folder under `tasks:` in every arm's job file.
 
 ## Your own arms
 
@@ -123,14 +135,18 @@ Change `agents:` in a job file.
 
 | Option | Use |
 |---|---|
+| `version`, `skip_install` | The pi version. `skip_install: true` uses the one in `eval-plain`; keep both as in the example. |
 | `model_name` | `provider/model`. Keep it equal across arms unless the model is what you compare. |
 | `extensions` | Paths of pi extensions inside the container. |
 | `setup_command` | Runs in the container before pi, for example to install an extension. It needs network there. |
 | `sessions`, `sessions_file` | [Several turns and sessions](../README.md#scripted-multi-turn-and-multi-session-trials) in place of one prompt. |
 | `pi_settings` | pi settings, [merged](../README.md#how-pi_settings-merges) into the image's. |
 
+At the top level of a job file, `job_name` and `jobs_dir` decide the job folder.
+
 Limits of scripted trials:
 
+- Give a script inline with `sessions`. A `sessions_file` lives in the task's image, which every arm shares, so another arm's agent could read your later prompts.
 - Do not use an extension's slash command (such as `/remember`) as a turn. The script ends there early.
 - A Harbor prompt template, if you set one, wraps every turn, not only the first.
 - In a multi-step Harbor task that resumes, a later step reuses the session files of the earlier one.

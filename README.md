@@ -55,7 +55,9 @@ tasks:
   - path: path/to/task
 ```
 
-`sessions.json`, copied into the task's image at `/opt/sessions.json`:
+The example above shows the options only. A job file that runs as it is: [examples/first-comparison/scripted.yaml](examples/first-comparison/scripted.yaml).
+
+For `sessions_file`, put `sessions.json` in the task's `environment/` folder and add `COPY sessions.json /opt/sessions.json` to its Dockerfile. Every arm that runs the task then has the file, so use inline `sessions` when another arm must not see the script:
 
 ```json
 {"sessions": [
@@ -85,7 +87,7 @@ How a script runs:
 
 - `{instruction}` in a prompt stands for the task's own instruction. Without it, pi never sees that instruction.
 - Turns of one session resume `agent/sessions/session-<N>.jsonl`. Each new session starts an empty file in the same working folder, so files and `.pi/` state stay and the transcript does not.
-- `agent/pi.txt` holds every turn, each after an `anyeval_turn` line. `anyeval.verdict` judges how the last turn ended.
+- `agent/pi.txt` holds every turn, each after an `anyeval_turn` line, and `agent/pi-s<N>-t<M>.txt` holds one turn. `anyeval.verdict` judges how the last turn ended.
 - The script stops at the first turn that crashes, times out or ends on a model provider error.
 - Token and cost figures in `result.json` cover all sessions. No `agent/trajectory.json` is written.
 - `max_turns` counts per turn, not per trial, and a turn that reaches it ends the script.
