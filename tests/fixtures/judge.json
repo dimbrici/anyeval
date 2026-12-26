@@ -1,0 +1,55 @@
+{
+  "questions": [
+    {
+      "number": 1,
+      "text": "Does each decision live in one place, with no new copy of existing logic?"
+    },
+    {
+      "number": 2,
+      "text": "Does the code follow the conventions of the code around it, and reuse what already exists (helpers in the neighbouring files shown, helpers in the same file, or the standard library) instead of writing its own?"
+    },
+    {
+      "number": 3,
+      "text": "Is every new layer, option or interface needed by something today?"
+    },
+    {
+      "number": 4,
+      "text": "Does every new function do one job: none both returns a value and changes state, and none does a second unrelated thing?"
+    },
+    {
+      "number": 5,
+      "text": "Is input checked where it enters, with business logic kept separate from I/O?"
+    },
+    {
+      "number": 6,
+      "text": "Is each piece of shared mutable state changed in one place only? Answer no only if you can name two places that change the same state."
+    },
+    {
+      "number": 7,
+      "text": "Does the change fix the cause directly, with no second check or swallowed error added in place of fixing it?"
+    },
+    {
+      "number": 8,
+      "text": "Does the code stay out of other modules' private members?"
+    },
+    {
+      "number": 9,
+      "text": "Is the change as small as the task needs, with no dead code left?"
+    },
+    {
+      "number": 10,
+      "text": "Is every new name accurate: does each function, variable or class name say what it does or holds, with none that suggests something else?"
+    }
+  ],
+  "scored": [
+    1,
+    3,
+    5,
+    8,
+    9
+  ],
+  "dropped": [
+    6
+  ],
+  "pattern": "^[MH]\\d|^T1"
+}

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from anyeval.design_calibration import copies, main, on_target, planted, report, run, summarise
 from anyeval.design_judge import Finding, parse_open
-from test_design_judge import write
+from test_design_judge import FIXTURE, write
 
 BASE = "def keep(x):\n    return x\n"
 OVERLAY = BASE + "\n\ndef pick(a):\n    return 1 if a else 2\n"
@@ -21,6 +21,7 @@ PATCH = """--- a/mod.py
 
 def make(tmp_path: Path) -> Path:
     tasks = tmp_path / "tasks"
+    write(tmp_path / "judge.json", FIXTURE.read_text())
     task = tasks / "M1-thing"
     write(task / "environment" / "repo" / "mod.py", BASE)
     write(task / "instruction.md", "Add pick to mod.py.\n")

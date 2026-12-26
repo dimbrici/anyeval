@@ -1,8 +1,13 @@
 import json
 from pathlib import Path
 
-from anyeval.design_judge import QUESTIONS, build_case, check_cite, cost, judge_trial, main, parse_answers, prompt, score, select
+import pytest
 
+from anyeval.design_judge import build_case, check_cite, cost, find_rubric, judge_trial, load_rubric, main, parse_answers, prompt, score, select
+
+FIXTURE = Path(__file__).parent / "fixtures" / "judge.json"
+RUBRIC = load_rubric(FIXTURE)
+QUESTIONS = [RUBRIC.questions[i] for i in sorted(RUBRIC.questions)]
 BASE = "def keep(x):\n    return x\n"
 NEW = BASE + "\n\ndef pick(a):\n    if a:\n        return 1\n    return 2\n"
 
@@ -17,6 +22,7 @@ def make(tmp_path: Path, *, task="M1-thing", code=NEW):
     tasks, job = tmp_path / "tasks", tmp_path / "job"
     write(tasks / task / "environment" / "repo" / "mod.py", BASE)
     write(tasks / task / "instruction.md", "Add pick to mod.py.\n\nAlso add pytest tests for your change under `agent_tests/`, using only the public interface.\n")
+    write(tmp_path / "judge.json", FIXTURE.read_text())
     write(job / "t__1" / "result.json", json.dumps({"task_name": task}))
     write(job / "t__1" / "artifacts" / "app" / "mod.py", code)
     write(job / "t__1" / "artifacts" / "app" / "tests" / "test_mod.py", "def test_x():\n    pass\n")
@@ -50,8 +56,8 @@ def test_the_shared_state_question_is_not_asked_and_the_other_numbers_stay(tmp_p
     tasks, job = make(tmp_path)
     case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
 
-    asked = prompt(case)[-1]["content"]
-    answers = parse_answers(reply(all_yes()), case.line_counts)
+    asked = prompt(case, RUBRIC)[-1]["content"]
+    answers = parse_answers(reply(all_yes()), case.line_counts, RUBRIC)
 
     assert "\n7. Does the change fix the cause" in asked and "\n6. " not in asked and "\n10. " in asked
     assert [a.q for a in answers] == [1, 2, 3, 4, 5, 7, 8, 9, 10]
@@ -90,7 +96,7 @@ def test_the_judge_is_blind_to_model_and_harness_names(tmp_path):
     tasks, job = make(tmp_path, code=NEW + "\n# written with DeepSeek under Harbor\n")
 
     case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
-    text = json.dumps(prompt(case)).lower()
+    text = json.dumps(prompt(case, RUBRIC)).lower()
 
     assert "deepseek" not in text and "harbor" not in text and "[redacted]" in text
 
@@ -114,14 +120,14 @@ def test_answers_with_a_bad_citation_are_invalid_and_not_scored():
     answers[2]["answer"] = "not-applicable"
     answers[2]["cite"] = ""
 
-    parsed = parse_answers("noise " + reply(answers), {"mod.py": 7})
+    parsed = parse_answers("noise " + reply(answers), {"mod.py": 7}, RUBRIC)
 
     assert [a.valid for a in parsed][:3] == [False, True, True]
     assert score(parsed) == round(6 / 7, 3)  # 7 valid yes/no answers (nine are asked): 6 yes, 1 no
 
 
 def test_a_reply_that_is_not_json_gives_nine_invalid_answers_and_no_score():
-    parsed = parse_answers("I cannot do that", {"mod.py": 7})
+    parsed = parse_answers("I cannot do that", {"mod.py": 7}, RUBRIC)
 
     assert len(parsed) == 9 and not any(a.valid for a in parsed) and score(parsed) is None
 
@@ -199,7 +205,38 @@ def test_neighbouring_unchanged_files_are_shown_as_context_but_not_citable(tmp_p
     write(job / "t__1" / "artifacts" / "app" / "other" / "far.py", "x = 1\n")
 
     case = build_case(tasks / "M1-thing", job / "t__1" / "artifacts" / "app")
-    text = prompt(case)[1]["content"]
+    text = prompt(case, RUBRIC)[1]["content"]
 
     assert list(case.context) == ["util.py"] and "def helper" in text and "do not cite" in text
     assert "util.py" not in case.line_counts and "far.py" not in text
+
+
+def test_the_rubric_is_read_from_the_file():
+    assert len(RUBRIC.questions) == 10 and RUBRIC.scored == (1, 3, 5, 8, 9) and RUBRIC.dropped == (6,)
+    assert RUBRIC.asked == (1, 2, 3, 4, 5, 7, 8, 9, 10) and RUBRIC.pattern == r"^[MH]\d|^T1"
+
+
+def test_the_rubric_is_found_next_to_the_tasks_unless_a_file_is_named(tmp_path):
+    tasks, _ = make(tmp_path)
+    assert find_rubric(tasks) == RUBRIC
+    other = write(tmp_path / "mine.json", json.dumps({"questions": [{"number": 1, "text": "Is it fine?"}], "scored": [1], "dropped": [], "pattern": "^X"}))
+    assert find_rubric(tasks, other).asked == (1,)
+
+
+def test_a_missing_rubric_is_a_clear_error(tmp_path):
+    with pytest.raises(SystemExit, match="judge.json"):
+        find_rubric(tmp_path / "evals" / "tasks")
+
+
+def test_a_rubric_that_scores_an_unknown_question_is_refused(tmp_path):
+    bad = write(tmp_path / "bad.json", json.dumps({"questions": [{"number": 1, "text": "x"}], "scored": [2], "dropped": [], "pattern": "^X"}))
+    with pytest.raises(SystemExit, match="scored"):
+        load_rubric(bad)
+
+
+def test_questions_option_replaces_the_questions_asked(tmp_path, capsys):
+    tasks, job = make(tmp_path)
+    mine = write(tmp_path / "mine.json", json.dumps({"questions": [{"number": 1, "text": "Is it tidy?"}], "scored": [1], "dropped": [], "pattern": "^M"}))
+    assert main([str(tasks), str(job), "--dry-run", "--questions", str(mine)]) == 0
+    out = capsys.readouterr().out
+    assert "1. Is it tidy?" in out and "2. " not in out
