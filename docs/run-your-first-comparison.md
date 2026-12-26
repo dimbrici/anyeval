@@ -25,6 +25,12 @@ uv pip install -e '.[harbor]'
 
 The task starts `FROM eval-plain`, the image with pi and pi-meter (which records cost and timing per step). You do not build it: the first run does, when Docker does not have it. That takes a few minutes and needs network.
 
+To build it yourself instead:
+
+```bash
+docker build -t eval-plain -f eval/img/Dockerfile.plain eval/img
+```
+
 An existing image is never rebuilt. See [eval/img](../eval/img/README.md) to pick up a new version pin.
 
 ## 4. MLflow, where traces go
@@ -68,7 +74,7 @@ The proxy appends each request's path to `ANYEVAL_UPSTREAM`.
 
 ## 6. Run both arms
 
-The example is in [examples/first-comparison](../examples/first-comparison): the same small task, run by plain pi with one prompt ([plain.yaml](../examples/first-comparison/plain.yaml)) and by a scripted arm with two sessions and a compaction setting ([scripted.yaml](../examples/first-comparison/scripted.yaml)). Both call your model, so both cost money: two short trials with a small model.
+The example is in [examples/first-comparison](../examples/first-comparison): the same small task, run by plain pi with one prompt ([plain.yaml](../examples/first-comparison/plain.yaml)) and by a scripted arm with two sessions and a compaction setting ([scripted.yaml](../examples/first-comparison/scripted.yaml)). `scripted.yaml` is the one to copy for multi-turn and multi-session trials: each list under `sessions` is one session, each string one turn. Both call your model, so both cost money: two short trials with a small model.
 
 ```bash
 .venv/bin/python -m anyeval.run examples/first-comparison/plain.yaml
