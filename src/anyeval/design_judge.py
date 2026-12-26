@@ -1,12 +1,17 @@
-"""A model reads an agent's solution and answers design questions, citing the code (numbered 1 to 10; number 6 is no longer asked).
+"""A model reads an agent's solution and answers design questions, citing the code.
 
-    python -m anyeval.design_judge TASKS JOB [--model ID] [--trials a,b] [--out FILE] [--dry-run]
+    python -m anyeval.design_judge TASKS JOB [--questions FILE] [--model ID] [--trials a,b] [--out FILE] [--dry-run]
 
-For each trial of a medium or hard task (default pattern `^[MH]\\d|^T1`) the judge gets the task
+The questions come from the project under test: `judge.json` beside the tasks folder (`<project>/evals/judge.json`), or the
+file named by `--questions`. It lists the numbered questions, which of them are `scored`, which are `dropped` (kept so the
+numbers stay stable, but not asked), the task-name `pattern` to judge by default and, optionally, the
+`context_question`: the one question the unchanged neighbouring files are shown for.
+
+For each trial of a task that matches the pattern the judge gets the task
 instruction and the agent's changed Python files, each line numbered and the added or changed
 lines marked `+`, with the lines the agent removed listed after. Tests are left out. It answers
-`yes`, `no` or `not-applicable` to each question below with a `file:line` citation. The score is
-yes / (yes + no) over the answers to questions 1, 3, 5, 8 and 9 (the ones calibration showed are caught and steady; the rest are scored apart as `score_other`) whose citation points at a line that exists in the code it was
+`yes`, `no` or `not-applicable` to each question with a `file:line` citation. The score is
+yes / (yes + no) over the answers to the `scored` questions (the ones calibration showed are caught and steady; the rest are scored apart as `score_other`) whose citation points at a line that exists in the code it was
 shown; answers with a missing or wrong citation are counted as invalid and reported, not scored.
 
 The judge is blind: model, harness and trial names are scrubbed from what it reads. The agent's
@@ -35,21 +40,6 @@ from typing import Callable, Sequence
 from anyeval.complexity import python_files
 from anyeval.quality import find_task
 
-QUESTIONS: tuple[str, ...] = (
-    "Does each decision live in one place, with no new copy of existing logic?",
-    "Does the code follow the conventions of the code around it, and reuse what already exists (helpers in the neighbouring files shown, helpers in the same file, or the standard library) instead of writing its own?",
-    "Is every new layer, option or interface needed by something today?",
-    "Does every new function do one job: none both returns a value and changes state, and none does a second unrelated thing?",
-    "Is input checked where it enters, with business logic kept separate from I/O?",
-    "Is each piece of shared mutable state changed in one place only? Answer no only if you can name two places that change the same state.",
-    "Does the change fix the cause directly, with no second check or swallowed error added in place of fixing it?",
-    "Does the code stay out of other modules' private members?",
-    "Is the change as small as the task needs, with no dead code left?",
-    "Is every new name accurate: does each function, variable or class name say what it does or holds, with none that suggests something else?",
-)
-DROPPED = (6,)  # not asked: the calibration could not tell it from a clean copy; the other numbers stay as they were
-ASKED = tuple(q for q in range(1, len(QUESTIONS) + 1) if q not in DROPPED)
-RELIABLE = (1, 3, 5, 8, 9)  # the questions the calibration showed are caught and steady; the score counts only these
 CONTEXT_LINES = 400  # at most this many lines of unchanged neighbouring files are shown, 120 from any one file
 ANSWERS = ("yes", "no", "not-applicable")
 DEFAULT_MODEL = "z-ai/glm-5.3-flash"
@@ -66,7 +56,6 @@ OPEN_QUESTION = (
     "Besides the numbered questions: is there an anti-pattern, or a design decision that does not fit this task "
     "and this codebase? If so, name it, cite one line, and say the simpler or better-fitting choice."
 )
-APPLIES = r"^[MH]\d|^T1"
 TESTS_REQUEST = re.compile(r"^Also add pytest tests for your change under `agent_tests/`.*$", re.M)
 SCRUB = re.compile(r"deepseek|qwen|\bglm[-\w.]*|claude|anthropic|openai|\bgpt[-\w.]*|commandcode|pi-meter|harbor|__[A-Za-z0-9]{7}\b", re.I)
 MAX_FILE_LINES = 600
@@ -84,12 +73,51 @@ SYSTEM = (
 
 
 @dataclass(frozen=True)
+class Rubric:
+    """The questions a project wants asked, read from its `judge.json`; the numbers stay as written."""
+
+    questions: dict[int, str]
+    scored: tuple[int, ...]  # the questions the calibration showed are caught and steady; the score counts only these
+    dropped: tuple[int, ...]  # kept in the file so the numbers stay stable, but not asked
+    pattern: str  # the task names to judge by default
+    context_question: int | None = None  # the question that may use the neighbouring files; none when the file names none
+
+    @property
+    def asked(self) -> tuple[int, ...]:
+        return tuple(q for q in sorted(self.questions) if q not in self.dropped)
+
+
+def load_rubric(path: Path) -> Rubric:
+    try:
+        raw = json.loads(Path(path).read_text())
+        questions = {int(q["number"]): str(q["text"]) for q in raw["questions"]}
+        ctx = raw.get("context_question")
+        rubric = Rubric(questions, tuple(raw["scored"]), tuple(raw["dropped"]), str(raw["pattern"]), None if ctx is None else int(ctx))
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise SystemExit(f"{path}: not a usable judge file ({err!r}); it needs questions [{{number, text}}], scored, dropped and pattern")
+    unknown = [q for q in rubric.scored + rubric.dropped if q not in questions]
+    if unknown or set(rubric.scored) & set(rubric.dropped):
+        raise SystemExit(f"{path}: scored and dropped must name questions in the file, and no question may be both (see {sorted(set(unknown))})")
+    if rubric.context_question is not None and rubric.context_question not in questions:
+        raise SystemExit(f"{path}: context_question {rubric.context_question} is not a question in the file")
+    return rubric
+
+
+def find_rubric(tasks: Path, questions: Path | None = None) -> Rubric:
+    """The file named by `--questions`, else `judge.json` beside the tasks folder (`<project>/evals/judge.json`)."""
+    path = Path(questions) if questions else Path(tasks).resolve().parent / "judge.json"
+    if not path.is_file():
+        raise SystemExit(f"no judge questions found at {path}: add a judge.json to the project's evals folder, or name a file with --questions")
+    return load_rubric(path)
+
+
+@dataclass(frozen=True)
 class Case:
     task: str
     instruction: str
     files: dict[str, str]  # relative path -> text shown (numbered, marked), the judge's whole view of the code
     line_counts: dict[str, int]  # relative path -> number of lines in the agent's file
-    context: dict[str, str] = field(default_factory=dict)  # unchanged files next to the changed ones, shown for question 2 only
+    context: dict[str, str] = field(default_factory=dict)  # unchanged files next to the changed ones, shown for one question only (the rubric's context_question)
 
 
 @dataclass(frozen=True)
@@ -196,11 +224,12 @@ def build_case(task: Path, app: Path) -> Case | None:
     return Case(task.name, scrub(instruction), files, counts, context)
 
 
-def prompt(case: Case) -> list[dict]:
+def prompt(case: Case, rubric: Rubric) -> list[dict]:
     code = "\n\n".join(f"### {path}\n{text}" for path, text in case.files.items())
-    questions = "\n".join(f"{i}. {QUESTIONS[i - 1]}" for i in ASKED)
+    questions = "\n".join(f"{i}. {rubric.questions[i]}" for i in rubric.asked)
     near = "".join(f"### {path}\n{text}\n\n" for path, text in case.context.items())
-    context = f"## Neighbouring files, unchanged (context for question 2 only; do not cite them)\n{near}" if near else ""
+    label = f"context for question {rubric.context_question} only" if rubric.context_question is not None else "context"
+    context = f"## Neighbouring files, unchanged ({label}; do not cite them)\n{near}" if near else ""
     user = f"{context}## Task\n{case.instruction}\n\n## Changed files (line numbers in front, `+` marks new or changed lines)\n{code}\n\n## Questions\n{questions}\n\n## Open question\n{OPEN_QUESTION}"
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
 
@@ -225,7 +254,7 @@ def check_cite(cite: str, counts: dict[str, int]) -> str:
     return ""
 
 
-def parse_answers(text: str, counts: dict[str, int]) -> list[Answer]:
+def parse_answers(text: str, counts: dict[str, int], rubric: Rubric) -> list[Answer]:
     match = re.search(r"\{.*\}", text, re.S)
     try:
         raw = json.loads(match.group(0))["answers"] if match else []
@@ -236,7 +265,7 @@ def parse_answers(text: str, counts: dict[str, int]) -> list[Answer]:
         if isinstance(item, dict) and isinstance(item.get("q"), int):
             by_q[item["q"]] = item
     out = []
-    for q in ASKED:
+    for q in rubric.asked:
         item = by_q.get(q)
         if item is None:
             out.append(Answer(q, "", valid=False, problem="no answer"))
@@ -302,8 +331,9 @@ def cost(usage: dict, price: dict) -> tuple[int, int, int, float]:
     return inp, out, cached, round(usd, 6)
 
 
-def judge_trial(trial: Path, tasks: Path, chat: Chat, model: str = DEFAULT_MODEL, price: dict | None = None) -> Judgement:
+def judge_trial(trial: Path, tasks: Path, chat: Chat, model: str = DEFAULT_MODEL, price: dict | None = None, rubric: Rubric | None = None) -> Judgement:
     price = price or PRICES.get(model, DEFAULT_PRICE)
+    rubric = rubric or find_rubric(tasks)
     result = json.loads((trial / "result.json").read_text())
     name = result.get("task_name") or ""
     task = find_task(tasks, name)
@@ -316,16 +346,16 @@ def judge_trial(trial: Path, tasks: Path, chat: Chat, model: str = DEFAULT_MODEL
     if case is None:
         j.note = "the agent changed no Python code"
         return j
-    return judge_case(case, trial.name, chat, model, price, j)
+    return judge_case(case, trial.name, chat, model, price, rubric, j)
 
 
-def judge_case(case: Case, trial: str, chat: Chat, model: str, price: dict, j: Judgement | None = None) -> Judgement:
+def judge_case(case: Case, trial: str, chat: Chat, model: str, price: dict, rubric: Rubric, j: Judgement | None = None) -> Judgement:
     j = j or Judgement(trial, case.task, model)
-    text, usage = chat(prompt(case), model)
-    j.answers = parse_answers(text, case.line_counts)
+    text, usage = chat(prompt(case, rubric), model)
+    j.answers = parse_answers(text, case.line_counts, rubric)
     j.open = parse_open(text, case.line_counts)
-    j.score = score(j.answers, RELIABLE)
-    j.score_other = score(j.answers, [q for q in ASKED if q not in RELIABLE])
+    j.score = score(j.answers, rubric.scored)
+    j.score_other = score(j.answers, [q for q in rubric.asked if q not in rubric.scored])
     j.invalid = sum(not a.valid for a in j.answers)
     j.input_tokens, j.output_tokens, j.cached_tokens, j.cost_usd = cost(usage, price)
     return j
@@ -344,7 +374,7 @@ def select(job: Path, pattern: str, trials: Sequence[str] | None) -> list[Path]:
 
 
 def render(rows: Sequence[Judgement]) -> str:
-    lines = ["| trial | task | score (Q1,3,5,8,9) | other questions | invalid citations | tokens in/out | cost $ | note |", "|---|---|---|---|---|---|---|---|"]
+    lines = ["| trial | task | score (scored questions) | other questions | invalid citations | tokens in/out | cost $ | note |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         s = "n/a" if r.score is None else f"{r.score:.2f}"
         o = "n/a" if r.score_other is None else f"{r.score_other:.2f}"
@@ -354,24 +384,26 @@ def render(rows: Sequence[Judgement]) -> str:
 
 
 def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="anyeval.design_judge", description="A model answers ten design questions about an agent's solution. Reads code, never runs it.")
+    parser = argparse.ArgumentParser(prog="anyeval.design_judge", description="A model answers the design questions of the project about an agent's solution. Reads code, never runs it.")
     parser.add_argument("tasks", type=Path)
     parser.add_argument("job", type=Path)
     parser.add_argument("--model", default=DEFAULT_MODEL, help="judge model id (default: %(default)s); pick one that did not write the solutions")
-    parser.add_argument("--pattern", default=APPLIES, help="task names to judge (default: medium and hard tasks)")
+    parser.add_argument("--questions", type=Path, help="the judge questions file (default: judge.json beside the tasks folder)")
+    parser.add_argument("--pattern", help="task names to judge (default: the pattern in the questions file)")
     parser.add_argument("--trials", help="comma-separated trial folder names to judge (default: all that match)")
     parser.add_argument("--out", type=Path, help="write the full judgements (answers included) as JSON")
     parser.add_argument("--dry-run", action="store_true", help="print the first prompt and stop: no model call")
     args = parser.parse_args(argv)
-    trials = select(args.job, args.pattern, args.trials.split(",") if args.trials else None)
+    rubric = find_rubric(args.tasks, args.questions)
+    trials = select(args.job, args.pattern or rubric.pattern, args.trials.split(",") if args.trials else None)
     if args.dry_run:
         for t in trials[:1]:
             task = find_task(args.tasks, json.loads((t / "result.json").read_text()).get("task_name") or "")
             case = task and build_case(task, t / "artifacts" / "app")
-            print("\n\n".join(m["content"] for m in prompt(case)) if case else "(nothing to judge)")
+            print("\n\n".join(m["content"] for m in prompt(case, rubric)) if case else "(nothing to judge)")
         return 0
     chat = chat or http_chat
-    rows = [judge_trial(t, args.tasks, chat, args.model) for t in trials]
+    rows = [judge_trial(t, args.tasks, chat, args.model, rubric=rubric) for t in trials]
     print(render(rows), end="")
     if args.out:
         args.out.write_text(json.dumps([asdict(r) for r in rows], indent=2))

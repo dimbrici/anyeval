@@ -1,0 +1,56 @@
+{
+  "questions": [
+    {
+      "number": 1,
+      "text": "Is aspect 1 fine?"
+    },
+    {
+      "number": 2,
+      "text": "Is aspect 2 fine?"
+    },
+    {
+      "number": 3,
+      "text": "Is aspect 3 fine?"
+    },
+    {
+      "number": 4,
+      "text": "Is aspect 4 fine?"
+    },
+    {
+      "number": 5,
+      "text": "Is aspect 5 fine?"
+    },
+    {
+      "number": 6,
+      "text": "Is aspect 6 fine?"
+    },
+    {
+      "number": 7,
+      "text": "Is aspect 7 fine?"
+    },
+    {
+      "number": 8,
+      "text": "Is aspect 8 fine?"
+    },
+    {
+      "number": 9,
+      "text": "Is aspect 9 fine?"
+    },
+    {
+      "number": 10,
+      "text": "Is aspect 10 fine?"
+    }
+  ],
+  "scored": [
+    1,
+    3,
+    5,
+    8,
+    9
+  ],
+  "dropped": [
+    6
+  ],
+  "context_question": 2,
+  "pattern": "^[MH]\\d|^T1"
+}

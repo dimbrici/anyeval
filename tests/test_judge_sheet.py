@@ -27,7 +27,7 @@ def test_the_sheet_has_an_anonymous_example_an_empty_answer_row_and_a_hidden_key
     sheet, n = build(tmp_path)
 
     example = (sheet / "examples" / "01.md").read_text()
-    assert n == 1 and "Add pick to mod.py" in example and "10. Is every new name accurate" in example
+    assert n == 1 and "Add pick to mod.py" in example and "10. Is aspect 10 fine?" in example
     assert "M1-thing" not in example and "t__1" not in example and "pilot-x" not in example
     assert (sheet / "answers.csv").read_text().splitlines()[1] == "01,,,,,,,,,,"
     key = json.loads((sheet / ".judge-key" / "DO-NOT-OPEN-UNTIL-GRADED.json").read_text())

@@ -23,7 +23,7 @@ import random
 from pathlib import Path
 from typing import Sequence
 
-from anyeval.design_judge import ASKED, QUESTIONS, build_case
+from anyeval.design_judge import Rubric, build_case, find_rubric
 from anyeval.quality import find_task
 
 README = """# Grading sheet
@@ -78,13 +78,14 @@ for ex_id, q, ours, theirs, cite, why in diffs:
 '''
 
 
-def example_text(number: str, case) -> str:
+def example_text(number: str, case, rubric: Rubric) -> str:
     code = "\n\n".join(f"### {path}\n```\n{text}\n```" for path, text in case.files.items())
-    questions = "\n".join(f"{i}. {QUESTIONS[i - 1]}" for i in ASKED)
+    questions = "\n".join(f"{i}. {rubric.questions[i]}" for i in rubric.asked)
     return f"# Example {number}\n\n## Task\n{case.instruction}\n\n## Changed files\n{code}\n\n## Questions\nAnswer in `answers.csv` with yes, no or na.\n\n{questions}\n"
 
 
-def make_sheet(out: Path, tasks: Path, jobs: Path, judgement_files: Sequence[Path], seed: int = 1) -> int:
+def make_sheet(out: Path, tasks: Path, jobs: Path, judgement_files: Sequence[Path], seed: int = 1, rubric: Rubric | None = None) -> int:
+    rubric = rubric or find_rubric(tasks)
     items = []
     for f in judgement_files:
         for j in json.loads(Path(f).read_text()):
@@ -99,11 +100,11 @@ def make_sheet(out: Path, tasks: Path, jobs: Path, judgement_files: Sequence[Pat
         number = f"{index:02d}"
         task = find_task(tasks, j["task"])
         case = build_case(task, jobs / job / j["trial"] / "artifacts" / "app")
-        (out / "examples" / f"{number}.md").write_text(example_text(number, case))
+        (out / "examples" / f"{number}.md").write_text(example_text(number, case, rubric))
         key.append({"id": number, "job": job, "trial": j["trial"], "task": j["task"], "score": j["score"], "answers": j["answers"]})
         rows.append(number)
-    header = ["example"] + [f"q{i}" for i in range(1, len(QUESTIONS) + 1)]
-    (out / "answers.csv").write_text("\n".join([",".join(header)] + [",".join([n] + [""] * len(QUESTIONS)) for n in rows]) + "\n")
+    header = ["example"] + [f"q{i}" for i in sorted(rubric.questions)]
+    (out / "answers.csv").write_text("\n".join([",".join(header)] + [",".join([n] + [""] * len(rubric.questions)) for n in rows]) + "\n")
     (out / "README.md").write_text(README.format(n=f"{len(rows):02d}"))
     (out / "compare.py").write_text(COMPARE_SCRIPT)
     (out / ".judge-key" / "DO-NOT-OPEN-UNTIL-GRADED.json").write_text(json.dumps({"examples": key}, indent=2))
@@ -116,9 +117,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("tasks", type=Path)
     parser.add_argument("jobs", type=Path, help="folder holding the job folders named like the judgement files")
     parser.add_argument("judgements", type=Path, nargs="+", help="design_judge --out files, named <job>.json")
+    parser.add_argument("--questions", type=Path, help="the judge questions file (default: judge.json beside the tasks folder)")
     parser.add_argument("--seed", type=int, default=1, help="shuffle seed (default: %(default)s)")
     args = parser.parse_args(argv)
-    print(f"{make_sheet(args.sheet, args.tasks, args.jobs, args.judgements, args.seed)} examples written to {args.sheet}")
+    print(f"{make_sheet(args.sheet, args.tasks, args.jobs, args.judgements, args.seed, find_rubric(args.tasks, args.questions))} examples written to {args.sheet}")
     return 0
 
 

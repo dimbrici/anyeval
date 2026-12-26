@@ -1,10 +1,10 @@
 """Check the design judge on solutions with one planted flaw, no job folder needed.
 
-    python -m anyeval.design_calibration TASKS --models A,B [--repeats 3] [--budget 0.5] [--out FILE] [--dry-run]
+    python -m anyeval.design_calibration TASKS --models A,B [--questions FILE] [--repeats 3] [--budget 0.5] [--out FILE] [--dry-run]
 
 For each medium or hard task with `quality/design/*.patch`, the reference (environment/repo with
 solution/overlay on top) is the clean copy, and the reference with one patch applied is a patched
-copy. `q<N>-*.patch` plants a flaw for question N; `x-*.patch` plants one the ten questions do not
+copy. `q<N>-*.patch` plants a flaw for question N; `x-*.patch` plants one the numbered questions do not
 name (its `.md` says what a good finding looks like). Every copy is judged by every model, repeated.
 
 Per question N, for the judge: a catch is a patched copy that answers "no" to question N; a false
@@ -12,7 +12,7 @@ alarm is the clean copy of the same task answering "no" to N; steadiness is how 
 question) pair gets different answers across the repeats. Answers with a bad citation count
 as no answer. A catch is counted twice: by "any no", and by "right place", where the citation (or a path:line in
 the reason) must point at a line the patch changed, give or take two lines. Patches for a question that is no longer
-asked (`DROPPED`, question 6) are skipped. For the open question, a false alarm is a clean copy with a valid finding; whether a
+asked (the `dropped` list of the questions file) are skipped. For the open question, a false alarm is a clean copy with a valid finding; whether a
 finding on an `x-*` copy matches its `.md` is left to a person (the report lists them).
 
 Run it again on the same --out to redo only the calls that failed. Calls run one repeat at a time, many at once, so a stop on the budget leaves whole repeats. Every call is
@@ -33,13 +33,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Iterator, Sequence
 
-from anyeval.design_judge import APPLIES, ASKED, CITE, DROPPED, DEFAULT_PRICE, PRICES, QUESTIONS, Case, Chat, Judgement, build_case, http_chat, judge_case, prompt
+from anyeval.design_judge import CITE, DEFAULT_PRICE, PRICES, Case, Chat, Judgement, Rubric, build_case, find_rubric, http_chat, judge_case, prompt
 from anyeval.quality import apply_patch, build_reference, find_task
 
 PATCH = re.compile(r"^(q(?P<q>\d+)|x)-.+\.patch$")
 
 
-def trees(tasks: Path, pattern: str, work: Path, patches_like: str = "") -> Iterator[tuple[str, str, int | None, Path, Path]]:
+def trees(tasks: Path, pattern: str, work: Path, patches_like: str = "", dropped: tuple[int, ...] = ()) -> Iterator[tuple[str, str, int | None, Path, Path]]:
     """(task, copy name, question number or None, copy tree, clean tree): the clean copy first, then each patched copy."""
     rx = re.compile(pattern)
     for task in sorted(p for p in Path(tasks).iterdir() if (p / "quality" / "design").is_dir() and rx.search(p.name)):
@@ -51,7 +51,7 @@ def trees(tasks: Path, pattern: str, work: Path, patches_like: str = "") -> Iter
         for patch in patches:
             tree = work / task.name / patch.stem
             number = int(PATCH.match(patch.name)["q"]) if PATCH.match(patch.name)["q"] else None
-            if number in DROPPED:  # its question is no longer asked
+            if number in dropped:  # its question is no longer asked
                 continue
             shutil.copytree(clean, tree, symlinks=True)
             if not apply_patch(tree, patch):
@@ -59,23 +59,25 @@ def trees(tasks: Path, pattern: str, work: Path, patches_like: str = "") -> Iter
             yield task.name, patch.stem, number, tree, clean
 
 
-def copies(tasks: Path, pattern: str = APPLIES, work: Path | None = None, patches_like: str = "") -> Iterator[tuple[str, str, int | None, Case]]:
+def copies(tasks: Path, pattern: str | None = None, work: Path | None = None, patches_like: str = "", rubric: Rubric | None = None) -> Iterator[tuple[str, str, int | None, Case]]:
     """(task, copy name, question number or None, case): the clean copy first, then each patched copy."""
     work = work or Path(tempfile.mkdtemp(prefix="calibration-"))
-    for name, copy, number, tree, _ in trees(tasks, pattern, work, patches_like):
+    rubric = rubric or find_rubric(tasks)
+    for name, copy, number, tree, _ in trees(tasks, pattern or rubric.pattern, work, patches_like, rubric.dropped):
         case = build_case(find_task(tasks, name), tree)
         if case is not None:
             yield name, copy, number, case
 
 
-def planted(tasks: Path, pattern: str = APPLIES, work: Path | None = None, patches_like: str = "") -> dict[tuple[str, str], dict[str, set[int]]]:
+def planted(tasks: Path, pattern: str | None = None, work: Path | None = None, patches_like: str = "", rubric: Rubric | None = None) -> dict[tuple[str, str], dict[str, set[int]]]:
     """For each patched copy, the lines of each file the patch changed, numbered as the judge sees them (in the patched file).
 
     A deleted block counts as the line before it and the line after it. No model is called.
     """
     work = work or Path(tempfile.mkdtemp(prefix="calibration-"))
+    rubric = rubric or find_rubric(tasks)
     out: dict[tuple[str, str], dict[str, set[int]]] = {}
-    for name, copy, number, tree, clean in trees(tasks, pattern, work, patches_like):
+    for name, copy, number, tree, clean in trees(tasks, pattern or rubric.pattern, work, patches_like, rubric.dropped):
         if tree == clean:
             continue
         changed: dict[str, set[int]] = {}
@@ -97,15 +99,15 @@ def finished(record: dict) -> bool:
     return not record["note"] and any(a["problem"] != "no answer" for a in record["answers"])
 
 
-def safely(case: Case, name: str, chat: Chat, model: str) -> Judgement:
+def safely(case: Case, name: str, chat: Chat, model: str, rubric: Rubric) -> Judgement:
     """One judgement; a call that fails for good is recorded with its error, so the rest of the run goes on."""
     try:
-        return judge_case(case, name, chat, model, PRICES.get(model, DEFAULT_PRICE))
+        return judge_case(case, name, chat, model, PRICES.get(model, DEFAULT_PRICE), rubric)
     except Exception as err:  # noqa: BLE001 - any failure of one call must not end the run
         return Judgement(name, case.task, model, note=f"call failed: {err}"[:300])
 
 
-def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str = APPLIES, workers: int = 6, patches_like: str = "") -> list[dict]:
+def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Path | None = None, pattern: str | None = None, workers: int = 6, patches_like: str = "", rubric: Rubric | None = None) -> list[dict]:
     """Judge every copy, repeat by repeat; `models` maps a model id to how many repeats it gets.
 
     Up to `workers` calls are in flight. Before each new call the budget is checked against the average cost
@@ -113,7 +115,8 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
     """
     work = Path(tempfile.mkdtemp(prefix="calibration-"))
     try:
-        cases = list(copies(tasks, pattern, work, patches_like))
+        rubric = rubric or find_rubric(tasks)
+        cases = list(copies(tasks, pattern, work, patches_like, rubric))
         records: list[dict] = []
         if sink and sink.exists():  # resume: keep what an earlier run finished, redo what failed
             earlier = [json.loads(line) for line in sink.read_text().splitlines() if line.strip()]
@@ -135,7 +138,7 @@ def run(tasks: Path, models: dict[str, int], budget: float, chat: Chat, sink: Pa
                             stopped = True
                             break
                         job = queue.pop()
-                        pending[pool.submit(safely, job[3], job[1], chat, job[4])] = job
+                        pending[pool.submit(safely, job[3], job[1], chat, job[4], rubric)] = job
                     if not pending:
                         break
                     done, _ = wait(pending, return_when=FIRST_COMPLETED)
@@ -188,18 +191,19 @@ def right_place(record: dict, q: int, where: dict[str, set[int]]) -> bool:
     return any(a["q"] == q and a["valid"] and a["answer"] == "no" and on_target(a, where) for a in record["answers"])
 
 
-def summarise(records: Sequence[dict], where: dict | None = None) -> dict:
+def summarise(records: Sequence[dict], where: dict | None = None, rubric: Rubric | None = None) -> dict:
     """`where` maps (task, copy) to the planted lines (see `planted`); with it, catches are also counted by the stricter rule."""
     failed = sum(not finished(r) for r in records)
     records = [r for r in records if finished(r)]
-    out: dict = {"failed_calls": failed, "models": {}, "disagreements": 0, "compared": 0, "repeats": len({r["repeat"] for r in records})}
+    asked = rubric.asked if rubric else tuple(sorted({a["q"] for r in records for a in r["answers"]}))
+    out: dict = {"failed_calls": failed, "models": {}, "disagreements": 0, "compared": 0, "repeats": len({r["repeat"] for r in records}), "texts": dict(rubric.questions) if rubric else {}}
     by_model = defaultdict(list)
     for r in records:
         by_model[r["model"]].append(r)
     majority: dict[tuple, str] = {}
     for model, rows in by_model.items():
         clean = {(r["task"], r["repeat"]): r for r in rows if r["copy"] == "clean"}
-        per_q = {q: {"catches": 0, "right": 0, "patched": 0, "false_alarms": 0, "clean": 0, "flips": 0, "pairs": 0} for q in ASKED}
+        per_q = {q: {"catches": 0, "right": 0, "patched": 0, "false_alarms": 0, "clean": 0, "flips": 0, "pairs": 0} for q in asked}
         open_stats = {"false_alarms": 0, "clean": 0, "x_findings": [], "x_copies": 0}
         groups = defaultdict(list)
         for r in rows:
@@ -221,7 +225,7 @@ def summarise(records: Sequence[dict], where: dict | None = None) -> dict:
                     per_q[q]["clean"] += 1
                     per_q[q]["false_alarms"] += said(twin, q) == "no"
         for (task, copy), group in groups.items():
-            for q in ASKED:
+            for q in asked:
                 answers = [said(r, q) for r in group]
                 if len(group) > 1:  # a copy judged once says nothing about steadiness
                     per_q[q]["pairs"] += 1
@@ -251,7 +255,7 @@ def report(summary: dict) -> str:
     for model, data in summary["models"].items():
         lines += ["", f"### {model} ({data['calls']} calls, {data['repeats']} repeat(s), ${data['cost_usd']})", "| question | catches (any no) | catches (right place) | false alarms | flips |", "|---|---|---|---|---|"]
         for q, s in data["questions"].items():
-            lines.append(f"| Q{q} {QUESTIONS[q - 1][:48]} | {s['catches']}/{s['patched']} | {s['right']}/{s['patched']} | {s['false_alarms']}/{s['clean']} | " + (f"{s['flips']}/{s['pairs']}" if data["repeats"] > 1 else "n/a") + " |")
+            lines.append(f"| Q{q} {summary['texts'].get(q, '')[:48]} | {s['catches']}/{s['patched']} | {s['right']}/{s['patched']} | {s['false_alarms']}/{s['clean']} | " + (f"{s['flips']}/{s['pairs']}" if data["repeats"] > 1 else "n/a") + " |")
         o = data["open"]
         lines.append(f"\nOpen question: {o['false_alarms']}/{o['clean']} clean copies got a finding; {len(o['x_findings'])} findings on {o['x_copies']} x copies (match each to its .md by hand).")
     if summary["compared"]:
@@ -266,25 +270,27 @@ def main(argv: Sequence[str] | None = None, chat: Chat | None = None) -> int:
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--budget", type=float, default=0.5, help="stop before the total cost (USD) would pass this")
     parser.add_argument("--out", type=Path, help="append every call as a JSON line")
-    parser.add_argument("--pattern", default=APPLIES, help="only tasks whose name matches (default: medium and hard tasks)")
+    parser.add_argument("--questions", type=Path, help="the judge questions file (default: judge.json beside the tasks folder)")
+    parser.add_argument("--pattern", help="only tasks whose name matches (default: the pattern in the questions file)")
     parser.add_argument("--patches", default="", help="only patches whose file name matches, e.g. '^q(2|4)-'; clean copies of their tasks are kept")
     parser.add_argument("--report", type=Path, help="no calls: summarise a finished --out file")
     parser.add_argument("--dry-run", action="store_true", help="list the copies and the number of calls, call no model")
     args = parser.parse_args(argv)
+    rubric = find_rubric(args.tasks, args.questions)
     if args.report:
         rows = [json.loads(line) for line in args.report.read_text().splitlines() if line.strip()]
         kept = {(r["repeat"], r["task"], r["copy"], r["model"]): r for r in rows if finished(r)}
-        summary = summarise(list(kept.values()), planted(args.tasks, args.pattern, patches_like=args.patches))
+        summary = summarise(list(kept.values()), planted(args.tasks, args.pattern, patches_like=args.patches, rubric=rubric), rubric)
         summary["failed_calls"] = len(rows) - len(kept)  # includes calls that were redone
         print(report(summary), end="")
         return 0
     models = {m.partition("=")[0]: int(m.partition("=")[2] or args.repeats) for m in args.models.split(",")}
     if args.dry_run:
-        rows = list(copies(args.tasks, args.pattern, patches_like=args.patches))
+        rows = list(copies(args.tasks, args.pattern, patches_like=args.patches, rubric=rubric))
         print(f"{len(rows)} copies, {sum(models.values())} judge-repeats = {len(rows) * sum(models.values())} calls")
         return 0
-    records = run(args.tasks, models, args.budget, chat or http_chat, args.out, args.pattern, patches_like=args.patches)
-    print(report(summarise(records, planted(args.tasks, args.pattern, patches_like=args.patches))), end="")
+    records = run(args.tasks, models, args.budget, chat or http_chat, args.out, args.pattern, patches_like=args.patches, rubric=rubric)
+    print(report(summarise(records, planted(args.tasks, args.pattern, patches_like=args.patches, rubric=rubric), rubric)), end="")
     return 0
 
 
