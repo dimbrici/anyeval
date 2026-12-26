@@ -10,6 +10,10 @@ A trial's cost is pi-meter's run total: the sum of the totals files that every
 session of the run (orchestrator and workers) left in agent/spans/. A trial without
 them falls back to Harbor's usage in result.json, which covers the main session only.
 Token counts always come from result.json, since the run totals hold none.
+
+A verifier can record more than the reward: further keys in Harbor's rewards, and
+files holding one number beside reward.txt (verifier/<name>.txt). Each is shown per
+trial as it is; an arm counts it as passed at 1 or more, over its graded trials.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ class TrialRow:
     output_tokens: int | None
     cost_usd: float | None
     cost_source: str | None  # "run-totals" (all sessions) or "result" (main session only)
+    scores: dict[str, float] = field(default_factory=dict)  # every named score but the reward
 
 
 @dataclass(frozen=True)
@@ -51,12 +56,14 @@ class ArmSummary:
     output_tokens: int
     cost_usd: float | None
     trials_detail: list[TrialRow] = field(default_factory=list)
+    scores: dict[str, str] = field(default_factory=dict)  # score -> "passes/scored"
 
 
 @dataclass(frozen=True)
 class Comparison:
     arms: list[ArmSummary]
     by_task: dict[str, dict[str, str]]  # task -> arm -> "passes/graded"
+    scores_by_task: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)  # score -> task -> arm
 
 
 def trial_dirs(job_dir: Path) -> list[Path]:
@@ -83,7 +90,30 @@ def read_row(trial_dir: Path) -> TrialRow:
         output_tokens=usage.get("n_output_tokens"),
         cost_usd=cost,
         cost_source=source,
+        scores=_scores(trial_dir, result),
     )
+
+
+def _scores(trial_dir: Path, result: dict[str, Any]) -> dict[str, float]:
+    found: dict[str, float] = {}
+    for path in (trial_dir / "verifier").glob("*.txt"):
+        try:
+            found[path.stem] = float(path.read_text())
+        except (OSError, ValueError):
+            continue  # test output and notes are not scores
+    found.update((result.get("verifier_result") or {}).get("rewards") or {})
+    found.pop("reward", None)
+    return dict(sorted(found.items()))
+
+
+def _score_tally(rows: list[TrialRow], name: str) -> str:
+    """"passes/scored" over the graded trials that have this score, or "n/a"."""
+    values = [r.scores[name] for r in rows if name in r.scores and r.verdict in ("pass", "fail")]
+    return f"{sum(v >= 1 for v in values)}/{len(values)}" if values else "n/a"
+
+
+def _score_names(rows: list[TrialRow]) -> list[str]:
+    return sorted({name for r in rows for name in r.scores})
 
 
 def _run_cost(trial_dir: Path) -> float | None:
@@ -113,6 +143,7 @@ def summarize_arm(job_dir: Path) -> ArmSummary:
         output_tokens=sum(r.output_tokens or 0 for r in rows),
         cost_usd=sum(costs) if costs else None,
         trials_detail=rows,
+        scores={name: _score_tally(rows, name) for name in _score_names(rows)},
     )
 
 
@@ -126,29 +157,88 @@ def compare_arms(job_dirs: Sequence[Path]) -> Comparison:
             passed = sum(r.verdict == "pass" for r in rows)
             graded = sum(r.verdict in ("pass", "fail") for r in rows)
             by_task[task][arm.name] = f"{passed}/{graded}" if rows else "-"
-    return Comparison(arms, by_task)
+    return Comparison(arms, by_task, _scores_by_task(arms, list(by_task)))
+
+
+def _scores_by_task(arms: list[ArmSummary], tasks: list[str]) -> dict[str, dict[str, dict[str, str]]]:
+    return {
+        name: {
+            task: {arm.name: _score_tally([r for r in arm.trials_detail if r.task == task], name) for arm in arms}
+            for task in tasks
+        }
+        for name in _score_names([r for arm in arms for r in arm.trials_detail])
+    }
+
+
+@dataclass(frozen=True)
+class Table:
+    """One result table, rendered the same way into Markdown and HTML."""
+
+    title: str  # empty for the first table, which needs none
+    header: list[str]
+    rows: list[list[str]]
+    note: str = ""
+
+
+def tables(comparison: Comparison) -> list[Table]:
+    names = [arm.name for arm in comparison.arms]
+    found = [
+        _arm_table(comparison.arms),
+        Table(
+            "Passes / graded trials, per task:",
+            ["task", *names],
+            [[task, *(cells[n] for n in names)] for task, cells in comparison.by_task.items()],
+        ),
+    ]
+    return found + _score_tables(comparison, names)
+
+
+def _arm_table(arms: list[ArmSummary]) -> Table:
+    header = ["arm", "trials", "pass", "fail", "not-run", "not-graded", "pass rate", "median agent s",
+              "tokens in/out", "cost USD", "cost from run totals"]
+    rows = []
+    for arm in arms:
+        metered = sum(r.cost_source == "run-totals" for r in arm.trials_detail)
+        rows.append([
+            arm.name, str(arm.trials), *(str(arm.counts[v]) for v in VERDICTS), _pct(arm.pass_rate),
+            _num(arm.median_agent_seconds), f"{arm.input_tokens}/{arm.output_tokens}",
+            _num(arm.cost_usd, 4), f"{metered}/{arm.trials}",
+        ])
+    note = ("Cost covers all sessions where it comes from run totals, else the main session only. "
+            "Tokens are the main session only.")
+    return Table("", header, rows, note)
+
+
+def _score_tables(comparison: Comparison, names: list[str]) -> list[Table]:
+    scores = list(comparison.scores_by_task)
+    if not scores:
+        return []
+    return [
+        Table(
+            "Extra scores, passes (1 or more) / graded trials that have the score:",
+            ["arm", *scores],
+            [[arm.name, *(arm.scores.get(s, "n/a") for s in scores)] for arm in comparison.arms],
+        ),
+        Table(
+            "Extra scores, per task:",
+            ["score", "task", *names],
+            [[score, task, *(cells[n] for n in names)]
+             for score, by_task in comparison.scores_by_task.items()
+             for task, cells in by_task.items()],
+        ),
+    ]
 
 
 def render_markdown(comparison: Comparison) -> str:
-    lines = [
-        "| arm | trials | pass | fail | not-run | not-graded | pass rate | median agent s | tokens in/out | cost USD | cost from run totals |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
-    ]
-    for arm in comparison.arms:
-        c = arm.counts
-        metered = sum(r.cost_source == "run-totals" for r in arm.trials_detail)
-        lines.append(
-            f"| {arm.name} | {arm.trials} | {c['pass']} | {c['fail']} | {c['not-run']} | {c['not-graded']} | "
-            f"{_pct(arm.pass_rate)} | {_num(arm.median_agent_seconds)} | {arm.input_tokens}/{arm.output_tokens} | "
-            f"{_num(arm.cost_usd, 4)} | {metered}/{arm.trials} |"
-        )
-    lines += ["", "Cost covers all sessions where it comes from run totals, else the main session only. "
-              "Tokens are the main session only."]
-    names = [arm.name for arm in comparison.arms]
-    lines += ["", "Passes / graded trials, per task:", "", "| task | " + " | ".join(names) + " |",
-              "|---|" + "---|" * len(names)]
-    for task, cells in comparison.by_task.items():
-        lines.append(f"| {task} | " + " | ".join(cells[n] for n in names) + " |")
+    return "\n\n".join(_markdown(table) for table in tables(comparison))
+
+
+def _markdown(table: Table) -> str:
+    lines = [table.title, ""] if table.title else []
+    lines += ["| " + " | ".join(table.header) + " |", "|" + "---|" * len(table.header)]
+    lines += ["| " + " | ".join(row) + " |" for row in table.rows]
+    if table.note:
+        lines += ["", table.note]
     return "\n".join(lines)
 
 
@@ -156,12 +246,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="anyeval.compare", description="Compare Harbor job folders, one per arm.")
     parser.add_argument("jobs", nargs="+", type=Path, help="one Harbor job folder per arm")
     parser.add_argument("--json", action="store_true", help="print JSON instead of Markdown tables")
+    parser.add_argument("--html", type=Path, metavar="OUT", help="also write one HTML page with charts and tables")
     args = parser.parse_args(argv)
     for job_dir in args.jobs:
         if not job_dir.is_dir() or not trial_dirs(job_dir):
             print(f"anyeval: {job_dir} holds no trials (no */result.json)", file=sys.stderr)
             return 2
     comparison = compare_arms(args.jobs)
+    if args.html:
+        from anyeval.report_html import render_html  # imports this module's tables
+
+        args.html.write_text(render_html(comparison), encoding="utf-8")
     print(json.dumps(asdict(comparison), indent=2) if args.json else render_markdown(comparison))
     return 0
 

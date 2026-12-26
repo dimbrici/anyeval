@@ -122,3 +122,54 @@ def test_markdown_says_how_many_trials_were_costed_from_run_totals(tmp_path):
 
     assert "| 0.1200 | 1/2 |" in text
     assert "main session only" in text
+
+
+def score(trial: Path, files: dict[str, str] | None = None, rewards: dict[str, float] | None = None) -> None:
+    """Extra scores, as a verifier leaves them: more reward keys, or one-number files beside reward.txt."""
+    if rewards:
+        path = trial / "result.json"
+        result = json.loads(path.read_text())
+        result["verifier_result"]["rewards"].update(rewards)
+        path.write_text(json.dumps(result))
+    (trial / "verifier").mkdir(exist_ok=True)
+    for name, text in (files or {}).items():
+        (trial / "verifier" / name).write_text(text)
+
+
+def test_a_trial_shows_every_extra_score_the_verifier_recorded(tmp_path):
+    arm = job(tmp_path, "plain", {"a": "pass-mock"})
+    score(arm / "a", files={"job.txt": "1\n", "rules.txt": "0\n", "reward.txt": "1\n", "test-stdout.txt": "3 passed\n"},
+          rewards={"style": 0.5})
+
+    assert summarize_arm(arm).trials_detail[0].scores == {"job": 1.0, "rules": 0.0, "style": 0.5}
+
+
+def test_an_arm_counts_passes_per_score_over_graded_trials(tmp_path):
+    arm = job(tmp_path, "plain", {"a": "pass-mock", "b": "fail-wrong-output", "c": "agent-timeout"})
+    score(arm / "a", files={"job.txt": "1"})
+    score(arm / "b", files={"job.txt": "0"})
+    score(arm / "c", files={"job.txt": "1"})  # never ran, so it says nothing about the arm
+
+    assert summarize_arm(arm).scores == {"job": "1/2"}
+
+
+def test_scores_are_compared_per_task_with_na_where_a_task_has_none(tmp_path):
+    plain = job(tmp_path, "plain", {"a1": "pass-mock", "a2": "pass-mock"}, task_of={"a1": "t1", "a2": "t2"})
+    bm = job(tmp_path, "bm", {"b1": "pass-mock"}, task_of={"b1": "t1"})
+    score(plain / "a1", files={"job.txt": "1"})
+
+    comparison = compare_arms([plain, bm])
+
+    assert comparison.scores_by_task == {
+        "job": {"t1": {"plain": "1/1", "bm": "n/a"}, "t2": {"plain": "n/a", "bm": "n/a"}}
+    }
+    text = render_markdown(comparison)
+    assert "| arm | job |" in text
+    assert "| plain | 1/1 |" in text and "| bm | n/a |" in text
+    assert "| t2 | n/a | n/a |" in text
+
+
+def test_markdown_has_no_score_tables_when_no_verifier_recorded_one(tmp_path):
+    comparison = compare_arms([job(tmp_path, "plain", {"a": "pass-mock"})])
+    assert comparison.scores_by_task == {}
+    assert "score" not in render_markdown(comparison).lower()
