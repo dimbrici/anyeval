@@ -10,7 +10,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 
 from anyeval.compare import compare_arms, render_markdown, summarize_arm
 
@@ -98,6 +98,14 @@ mixed_file = st.one_of(
 
 @settings(max_examples=60, deadline=None)
 @given(files=st.lists(mixed_file, min_size=1, max_size=4))
+@example(files=[
+    '{"cost_usd": 1, "input_tokens": 1, "output_tokens": 1}',
+    '{"cost_usd": 2, "input_tokens": 2, "output_tokens": 2}',
+])
+@example(files=[
+    '{"cost_usd": 1, "input_tokens": 1, "output_tokens": 1}',
+    '{"input_tokens": 2, "output_tokens": 2}',
+])
 def test_r1_tokens_come_from_the_same_files_as_cost(files):
     with tempfile.TemporaryDirectory() as tmp:
         arm = make_arm(Path(tmp), [("a", files)])
@@ -155,6 +163,21 @@ defective_files = st.tuples(
 
 @settings(max_examples=60, deadline=None)
 @given(files=defective_files)
+@example(files=["half a fi"])
+@example(files=[
+    "half a fi",
+    '{"cost_usd": 1, "input_tokens": 1, "output_tokens": 1}',
+])
+@example(files=["[1, 2]"])
+@example(files=['{"cost_usd": NaN, "input_tokens": 1, "output_tokens": 1}'])
+@example(files=['{"cost_usd": Infinity, "input_tokens": 1, "output_tokens": 1}'])
+@example(files=['{"cost_usd": -Infinity, "input_tokens": 1, "output_tokens": 1}'])
+@example(files=['{"cost_usd": 1, "input_tokens": NaN, "output_tokens": 1}'])
+@example(files=['{"cost_usd": 1, "input_tokens": Infinity, "output_tokens": 1}'])
+@example(files=['{"cost_usd": 1, "input_tokens": -Infinity, "output_tokens": 1}'])
+@example(files=['{"cost_usd": 1, "input_tokens": 1, "output_tokens": NaN}'])
+@example(files=['{"cost_usd": 1, "input_tokens": 1, "output_tokens": Infinity}'])
+@example(files=['{"cost_usd": 1, "input_tokens": 1, "output_tokens": -Infinity}'])
 def test_r2_a_broken_or_incomplete_totals_file_is_reported_incomplete(files):
     with tempfile.TemporaryDirectory() as tmp:
         arm = make_arm(Path(tmp), [("a", files)])
@@ -176,6 +199,10 @@ def test_r2_a_broken_or_incomplete_totals_file_is_reported_incomplete(files):
 
 @settings(max_examples=50, deadline=None)
 @given(sessions=st.lists(complete_text, min_size=1, max_size=4), extra=complete_text)
+@example(
+    sessions=['{"cost_usd": 1, "input_tokens": 1, "output_tokens": 1}'],
+    extra='{"cost_usd": 0, "input_tokens": 0, "output_tokens": 0}',
+)
 def test_r3_order_of_files_and_trials_does_not_change_arm_numbers_and_adding_a_session_never_lowers_them(
     sessions, extra
 ):
@@ -221,6 +248,9 @@ VERDICTS = {
 
 @settings(max_examples=40, deadline=None)
 @given(verdicts=st.lists(st.sampled_from(sorted(VERDICTS)), max_size=6))
+@example(verdicts=["not-graded"])
+@example(verdicts=["not-run", "not-graded"])
+@example(verdicts=["pass", "not-graded"])
 def test_r4_pass_rate_counts_only_graded_trials(verdicts):
     with tempfile.TemporaryDirectory() as tmp:
         arm = Path(tmp) / "arm"
