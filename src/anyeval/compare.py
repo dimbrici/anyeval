@@ -8,10 +8,12 @@ about the arm's work, so it is counted on its own instead of as a failure.
 
 A trial's cost and tokens are pi-meter's run total: the sum of the totals files that every
 session of the run (orchestrator and workers) left in agent/spans/. A measure is taken
-from those files only when every file is readable and holds its number. A broken or
+from those files only when every file is readable and holds a finite number. A broken or
 incomplete totals file is never skipped, since a partial sum would look like a full one:
-the trial falls back to Harbor's usage in result.json, which covers the main session only.
-A session that left no totals file at all cannot be detected.
+the trial falls back to Harbor's usage in result.json, which covers the main session only,
+and the arm table counts it in that measure's incomplete count. A trial with no totals
+file is not counted as incomplete. A session that left no totals file at all cannot be
+detected.
 
 A verifier can record more than the reward: further keys in Harbor's rewards, and
 files holding one number beside reward.txt (verifier/<name>.txt). Each is shown per
@@ -46,6 +48,8 @@ class TrialRow:
     cost_usd: float | None
     cost_source: str | None  # "run-totals" (all sessions) or "result" (main session only)
     token_source: str | None  # same sources as cost_source, for input and output tokens
+    cost_incomplete: bool  # totals files exist but cost is broken or lacks a number
+    token_incomplete: bool  # totals files exist but tokens are broken or lack a number
     scores: dict[str, float] = field(default_factory=dict)  # every named score but the reward
 
 
@@ -78,7 +82,9 @@ def read_row(trial_dir: Path) -> TrialRow:
     record = judge_trial(trial_dir)
     result = json.loads((trial_dir / "result.json").read_text())
     usage = result.get("agent_result") or {}
-    cost, input_tokens, output_tokens = _run_totals(trial_dir)
+    cost, input_tokens, output_tokens, has_totals = _run_totals(trial_dir)
+    cost_incomplete = has_totals and cost is None
+    token_incomplete = has_totals and (input_tokens is None or output_tokens is None)
     cost_source = "run-totals"
     if cost is None:
         cost = usage.get("cost_usd")
@@ -100,6 +106,8 @@ def read_row(trial_dir: Path) -> TrialRow:
         cost_usd=cost,
         cost_source=cost_source,
         token_source=token_source,
+        cost_incomplete=cost_incomplete,
+        token_incomplete=token_incomplete,
         scores=_scores(trial_dir, result),
     )
 
@@ -126,11 +134,12 @@ def _score_names(rows: list[TrialRow]) -> list[str]:
     return sorted({name for r in rows for name in r.scores})
 
 
-def _run_totals(trial_dir: Path) -> tuple[float | None, int | None, int | None]:
-    """Cost and tokens over every session's totals file, or None for an incomplete measure.
+def _run_totals(trial_dir: Path) -> tuple[float | None, int | None, int | None, bool]:
+    """Cost and tokens over every session's totals file, with whether any file exists.
 
-    Every *.totals.json file must be readable and hold the number: one broken or incomplete
-    file makes the measure None, never a partial sum that would look like a full number.
+    Every *.totals.json file must be readable and hold a finite number: one broken or
+    incomplete file makes the measure None, never a partial sum that would look like a
+    full number.
     """
     paths = sorted((trial_dir / "agent" / "spans").glob("*.totals.json"))
     costs: list[float] = []
@@ -161,12 +170,15 @@ def _run_totals(trial_dir: Path) -> tuple[float | None, int | None, int | None]:
         math.fsum(costs) if cost_complete else None,
         input_tokens if tokens_complete else None,
         output_tokens if tokens_complete else None,
+        bool(paths),
     )
 
 
 def _number(value: Any) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        number = float(value)
+        if math.isfinite(number):
+            return number
     return None
 
 
@@ -243,14 +255,23 @@ def _arm_table(arms: list[ArmSummary]) -> Table:
     for arm in arms:
         costed = sum(r.cost_source == "run-totals" for r in arm.trials_detail)
         tokenised = sum(r.token_source == "run-totals" for r in arm.trials_detail)
+        cost_incomplete = sum(r.cost_incomplete for r in arm.trials_detail)
+        token_incomplete = sum(r.token_incomplete for r in arm.trials_detail)
+        tokens_cell = f"{tokenised}/{arm.trials}"
+        if token_incomplete:
+            tokens_cell += f", {token_incomplete} incomplete"
+        cost_cell = f"{costed}/{arm.trials}"
+        if cost_incomplete:
+            cost_cell += f", {cost_incomplete} incomplete"
         rows.append([
             arm.name, str(arm.trials), *(str(arm.counts[v]) for v in VERDICTS), _pct(arm.pass_rate),
             _num(arm.median_agent_seconds), f"{arm.input_tokens}/{arm.output_tokens}",
-            f"{tokenised}/{arm.trials}", _num(arm.cost_usd, 4), f"{costed}/{arm.trials}",
+            tokens_cell, _num(arm.cost_usd, 4), cost_cell,
         ])
-    note = ("Cost and tokens cover all sessions where they come from run totals; a trial whose "
-            "totals files are broken or incomplete is shown as incomplete and falls back to "
-            "result.json, which covers the main session only.")
+    note = ("Cost and tokens cover all sessions where they come from run totals. A trial whose "
+            "totals files are broken or incomplete falls back to result.json, which covers the "
+            "main session only, and adds to the incomplete count of the matching cell. A trial "
+            "with no totals file is not counted as incomplete.")
     return Table("", header, rows, note)
 
 

@@ -5,6 +5,7 @@ Each test name starts with the id of the rule it covers.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import tempfile
 from pathlib import Path
@@ -39,7 +40,7 @@ def make_arm(root: Path, trials: list[tuple[str, list[str]]]) -> Path:
 
 
 def is_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def record(text: str) -> dict | None:
@@ -74,6 +75,11 @@ def arm_cell(text: str, column: str) -> str:
     row = next(line for line in lines[2:] if line.startswith("| arm |"))
     cells = [cell.strip() for cell in row.strip("|").split("|")]
     return cells[header.index(column)]
+
+
+def totals_cell(ok: bool, incomplete: bool, trials: int = 1) -> str:
+    cell = f"{int(ok)}/{trials}"
+    return f"{cell}, {int(incomplete)} incomplete" if incomplete else cell
 
 
 count = st.integers(min_value=0, max_value=10_000)
@@ -114,12 +120,23 @@ def test_r1_tokens_come_from_the_same_files_as_cost(files):
             assert row.cost_usd == COST
         text = render_markdown(compare_arms([arm]))
         assert "main session only" in text
-        assert arm_cell(text, "tokens from run totals") == f"{int(tokens_ok)}/1"
+        assert arm_cell(text, "tokens from run totals") == totals_cell(tokens_ok, not tokens_ok)
+        assert arm_cell(text, "cost from run totals") == totals_cell(cost_ok, not cost_ok)
 
 
-bad_value = st.one_of(st.none(), st.just("12"), st.just(True), st.just([1]))
+bad_value = st.one_of(
+    st.none(),
+    st.just("12"),
+    st.just(True),
+    st.just([1]),
+    st.sampled_from([float("nan"), float("inf"), float("-inf")]),
+)
 defective_text = st.one_of(
-    st.sampled_from(["half a fi", "{", "[1, 2]", "42"]),
+    st.sampled_from([
+        "half a fi", "{", "[1, 2]", "42",
+        '{"cost_usd": NaN, "input_tokens": 1, "output_tokens": 1}',
+        '{"cost_usd": 1, "input_tokens": Infinity, "output_tokens": 1}',
+    ]),
     st.builds(lambda c, i: json.dumps({"cost_usd": c, "input_tokens": i}), cost_number, count),
     st.builds(lambda i, o: json.dumps({"input_tokens": i, "output_tokens": o}), count, count),
     st.builds(
@@ -152,8 +169,9 @@ def test_r2_a_broken_or_incomplete_totals_file_is_reported_incomplete(files):
         if not cost_ok:
             assert row.cost_usd == COST
         text = render_markdown(compare_arms([arm]))
-        assert arm_cell(text, "tokens from run totals") == f"{int(tokens_ok)}/1"
-        assert "incomplete" in text and "main session only" in text
+        assert arm_cell(text, "tokens from run totals") == totals_cell(tokens_ok, not tokens_ok)
+        assert arm_cell(text, "cost from run totals") == totals_cell(cost_ok, not cost_ok)
+        assert "main session only" in text
 
 
 @settings(max_examples=50, deadline=None)

@@ -120,7 +120,7 @@ def test_markdown_says_how_many_trials_were_costed_from_run_totals(tmp_path):
 
     text = render_markdown(compare_arms([bm]))
 
-    assert "| 0.1200 | 1/2 |" in text
+    assert "| 0/2, 1 incomplete | 0.1200 | 1/2 |" in text
     assert "main session only" in text
 
 
@@ -192,8 +192,8 @@ def test_a_broken_or_incomplete_totals_file_is_never_a_full_number(tmp_path):
     assert row.cost_source == "result"
     assert row.token_source == "result"
     text = render_markdown(compare_arms([bm]))
-    assert "| 0/1 | 0.0600 | 0/1 |" in text
-    assert "incomplete" in text and "main session only" in text
+    assert "| 200/20 | 0/1, 1 incomplete | 0.0600 | 0/1, 1 incomplete |" in text
+    assert "main session only" in text
 
 
 def test_a_totals_file_without_one_token_count_makes_tokens_incomplete(tmp_path):
@@ -208,6 +208,8 @@ def test_a_totals_file_without_one_token_count_makes_tokens_incomplete(tmp_path)
     assert row.cost_source == "run-totals"  # cost is complete in both files
     assert row.token_source == "result"
     assert (row.input_tokens, row.output_tokens) == (200, 20)
+    text = render_markdown(compare_arms([bm]))
+    assert "| 200/20 | 0/1, 1 incomplete | 0.1000 | 1/1 |" in text
 
 
 def test_markdown_says_how_many_trials_got_tokens_from_run_totals(tmp_path):
@@ -221,7 +223,23 @@ def test_markdown_says_how_many_trials_got_tokens_from_run_totals(tmp_path):
     text = render_markdown(compare_arms([bm]))
 
     assert "tokens from run totals" in text
-    assert "| 500/50 | 1/2 |" in text
+    assert "| 500/50 | 1/2 | 0.1200 | 1/2 |" in text
+
+
+def test_a_trial_with_no_totals_file_is_not_counted_incomplete(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock", "b": "pass-mock", "c": "pass-mock"})
+    run_totals(bm / "a", [{"cost_usd": 0.06, "input_tokens": 300, "output_tokens": 30}])
+    spans = bm / "c" / "agent" / "spans"
+    spans.mkdir(parents=True)
+    (spans / "0-session.totals.json").write_text("half a fi")
+
+    summary = summarize_arm(bm)
+
+    assert (summary.trials_detail[0].cost_incomplete, summary.trials_detail[0].token_incomplete) == (False, False)
+    assert (summary.trials_detail[1].cost_incomplete, summary.trials_detail[1].token_incomplete) == (False, False)
+    assert (summary.trials_detail[2].cost_incomplete, summary.trials_detail[2].token_incomplete) == (True, True)
+    text = render_markdown(compare_arms([bm]))
+    assert "| 700/70 | 1/3, 1 incomplete | 0.0600 | 1/3, 1 incomplete |" in text
 
 
 def score(trial: Path, files: dict[str, str] | None = None, rewards: dict[str, float] | None = None) -> None:
