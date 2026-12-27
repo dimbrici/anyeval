@@ -107,4 +107,4 @@ How a script runs:
 
 The agent under test can read a `sessions_file` in its container, later prompts included. Use `sessions` in `job.yaml` when it must not.
 
-`anyeval.compare` takes cost from pi-meter's run totals. They include pi's compaction summary calls from pi-meter v0.5.1, the version `eval/img` pins. Trials recorded with an older pi-meter leave them out, so compare their cost from `result.json`.
+`anyeval.compare` takes cost and tokens from pi-meter's run totals, the sum over every session of the run, orchestrator and workers included. A broken or incomplete totals file is never skipped: that measure falls back to `result.json`, which covers the main session only, and the table counts the trial as incomplete in that measure's cell. A trial that left no totals file is not counted as incomplete. A session that left no totals file at all cannot be detected. Trials recorded with an older pi-meter hold cost but no token counts, so their cost comes from the run totals and their tokens from `result.json`; older pi-meter also leaves out compaction summary calls from pi-meter v0.5.1, the version `eval/img` pins.
