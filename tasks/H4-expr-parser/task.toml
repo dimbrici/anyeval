@@ -1,0 +1,9 @@
+[metadata]
+difficulty = "hard"
+tags = ["python","spec","parser"]
+
+[agent]
+timeout_sec = 2400
+
+[verifier]
+timeout_sec = 120
