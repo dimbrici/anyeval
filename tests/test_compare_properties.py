@@ -1,4 +1,4 @@
-"""Property tests for the rules in .planning/spec/SPEC.md.
+"""Property tests for the rules in docs/SPEC.md.
 
 Each test name starts with the id of the rule it covers.
 """
