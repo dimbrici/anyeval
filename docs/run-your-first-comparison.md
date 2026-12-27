@@ -97,11 +97,11 @@ Each trial has a verdict:
 | `not-run` | The agent never finished: timeout, crash, provider error. It does not count in the pass rate. |
 | `not-graded` | The agent finished but the check gave no usable result. |
 
-The last column, `cost from run totals`, should read `1/1` here. `0/1` means pi-meter did not run, and the cost shown covers the main session only, or nothing.
+The `tokens from run totals` and `cost from run totals` columns should read `1/1` here. `0/1` means that measure covers the main session only, or nothing: pi-meter did not run, or its totals files are broken or incomplete.
 
 Two lines during a run are expected: `LiteLLM could not resolve model` for a model it has no price list for (pi still runs it, so ignore the advice to set `OPENAI_BASE_URL`), and `anyeval did not build it` when you built `eval-plain` yourself.
 
-Tokens in the table are those of the pi sessions anyeval runs, all turns of a script included. Sessions an arm starts on its own, such as workers, are in the run-total cost but not in the tokens.
+Tokens and cost in the table are pi-meter's run totals: the sum over the totals files that every session of the run, orchestrator and workers, left in `agent/spans/`. A session that left no totals file at all cannot be detected. For a trial whose totals files are broken or incomplete for a measure, that measure falls back to `result.json`, which covers the main session only.
 
 A run finishing is not a trial passing. Read the table, and for anything odd read the trial's folder: `agent/pi.txt` (what pi did), `trial.log`, `exception.txt`.
 

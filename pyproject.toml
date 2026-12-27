@@ -10,7 +10,7 @@ dependencies = [
 
 [project.optional-dependencies]
 harbor = ["harbor>=0.30,<0.31"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "hypothesis>=6"]
 
 [build-system]
 requires = ["hatchling"]

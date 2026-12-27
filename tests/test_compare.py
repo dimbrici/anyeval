@@ -124,6 +124,106 @@ def test_markdown_says_how_many_trials_were_costed_from_run_totals(tmp_path):
     assert "main session only" in text
 
 
+def run_totals(trial: Path, sessions: list[dict[str, object]]) -> None:
+    """pi-meter's totals files, one per session, with whatever fields the test needs."""
+    spans = trial / "agent" / "spans"
+    spans.mkdir(parents=True, exist_ok=True)
+    for number, fields in enumerate(sessions):
+        (spans / f"{number}-session.totals.json").write_text(json.dumps(fields))
+
+
+RUN_TOTALS_FIXTURES = Path(__file__).parent / "fixtures" / "run-totals"
+
+
+def test_tokens_count_every_session_from_real_run_totals(tmp_path):
+    arm = job(tmp_path, "bm", {"a": "pass-mock"})
+    spans = arm / "a" / "agent" / "spans"
+    spans.mkdir(parents=True, exist_ok=True)
+    for path in RUN_TOTALS_FIXTURES.glob("*.totals.json"):
+        shutil.copyfile(path, spans / path.name)  # byte for byte, as pi-meter wrote them
+
+    row = summarize_arm(arm).trials_detail[0]
+
+    assert (row.input_tokens, row.output_tokens) == (3056 + 1487, 45 + 3)
+    assert row.cost_usd == pytest.approx(0.000297 + 0.000225)
+    assert row.token_source == "run-totals"
+    assert row.cost_source == "run-totals"
+
+
+def test_tokens_count_every_session_of_the_run(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock"})
+    run_totals(bm / "a", [
+        {"cost_usd": 0.06, "input_tokens": 200, "output_tokens": 20},
+        {"cost_usd": 0.03, "input_tokens": 100, "output_tokens": 5},
+        {"cost_usd": 0.01, "input_tokens": 50, "output_tokens": 1},
+    ])
+
+    summary = summarize_arm(bm)
+    row = summary.trials_detail[0]
+
+    assert (row.input_tokens, row.output_tokens) == (350, 26)
+    assert (summary.input_tokens, summary.output_tokens) == (350, 26)
+    assert row.token_source == "run-totals"
+
+
+def test_tokens_fall_back_to_result_json_when_totals_hold_no_tokens(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock"})
+    meter(bm / "a", orchestrator_cost=0.06, run_totals=[0.06, 0.04])  # older pi-meter: cost only
+
+    row = summarize_arm(bm).trials_detail[0]
+
+    assert row.cost_source == "run-totals"
+    assert (row.cost_usd, row.input_tokens, row.output_tokens) == (pytest.approx(0.10), 200, 20)
+    assert row.token_source == "result"
+
+
+def test_a_broken_or_incomplete_totals_file_is_never_a_full_number(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock"})
+    meter(bm / "a", orchestrator_cost=0.06, run_totals=[])
+    spans = bm / "a" / "agent" / "spans"
+    (spans / "0-session.totals.json").write_text(
+        json.dumps({"cost_usd": 0.06, "input_tokens": 400, "output_tokens": 40}))
+    (spans / "1-session.totals.json").write_text("half a fi")
+
+    summary = summarize_arm(bm)
+    row = summary.trials_detail[0]
+
+    assert (row.cost_usd, row.input_tokens, row.output_tokens) == (pytest.approx(0.06), 200, 20)
+    assert row.cost_source == "result"
+    assert row.token_source == "result"
+    text = render_markdown(compare_arms([bm]))
+    assert "| 0/1 | 0.0600 | 0/1 |" in text
+    assert "incomplete" in text and "main session only" in text
+
+
+def test_a_totals_file_without_one_token_count_makes_tokens_incomplete(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock"})
+    run_totals(bm / "a", [
+        {"cost_usd": 0.06, "input_tokens": 200, "output_tokens": 20},
+        {"cost_usd": 0.04, "input_tokens": 100},  # no output_tokens
+    ])
+
+    row = summarize_arm(bm).trials_detail[0]
+
+    assert row.cost_source == "run-totals"  # cost is complete in both files
+    assert row.token_source == "result"
+    assert (row.input_tokens, row.output_tokens) == (200, 20)
+
+
+def test_markdown_says_how_many_trials_got_tokens_from_run_totals(tmp_path):
+    bm = job(tmp_path, "bm", {"a": "pass-mock", "b": "pass-mock"})
+    run_totals(bm / "a", [
+        {"cost_usd": 0.06, "input_tokens": 200, "output_tokens": 20},
+        {"cost_usd": 0.04, "input_tokens": 100, "output_tokens": 10},
+    ])
+    meter(bm / "b", orchestrator_cost=0.02, run_totals=[])  # old run: result.json only
+
+    text = render_markdown(compare_arms([bm]))
+
+    assert "tokens from run totals" in text
+    assert "| 500/50 | 1/2 |" in text
+
+
 def score(trial: Path, files: dict[str, str] | None = None, rewards: dict[str, float] | None = None) -> None:
     """Extra scores, as a verifier leaves them: more reward keys, or one-number files beside reward.txt."""
     if rewards:
